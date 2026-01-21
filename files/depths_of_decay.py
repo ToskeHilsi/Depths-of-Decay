@@ -81,11 +81,42 @@ COLOR_HEALTH_BG = (50, 20, 20)
 
 class GameState(Enum):
     MENU = "menu"
+    CLASS_SELECTION = "class_selection"
     PLAYING = "playing"
     PAUSED = "paused"
     UPGRADE_CHOICE = "upgrade_choice"
     DEATH = "death"
     VICTORY = "victory"
+
+
+class PlayerClass(Enum):
+    SCOUT = "scout"
+    MAGE = "mage"
+    BOMBER = "bomber"
+
+class SpellType(Enum):
+    """Mage spell types"""
+    FIREBALL = "fireball"
+    ICE_SHARD = "ice_shard"
+    LIGHTNING_BOLT = "lightning_bolt"
+    METEOR = "meteor"
+    FROST_NOVA = "frost_nova"
+    CHAIN_LIGHTNING = "chain_lightning"
+    ARCANE_MISSILES = "arcane_missiles"
+    FLAME_WAVE = "flame_wave"
+    TELEPORT = "teleport"
+    TIME_STOP = "time_stop"
+    POISON_CLOUD = "poison_cloud"
+    VOID_ZONE = "void_zone"
+    HEAL = "heal"
+    WIND_BLAST = "wind_blast"
+    GRAVITY_WELL = "gravity_well"
+    ARCANE_EXPLOSION = "arcane_explosion"
+    METEOR_SHOWER = "meteor_shower"
+    THUNDER_STORM = "thunder_storm"
+    INFERNO = "inferno"
+    BLIZZARD = "blizzard"
+    DEATH_RAY = "death_ray"
 
 class ItemType(Enum):
     WEAPON = "weapon"
@@ -189,6 +220,24 @@ class Upgrade:
         if 'chain_damage' in self.effect:
             player.chain_damage = max(player.chain_damage, float(self.effect['chain_damage']))
         
+        # Ricochet
+        if 'ricochet_count' in self.effect:
+            player.ricochet_count = max(player.ricochet_count, int(self.effect['ricochet_count']))
+        
+        # Shotgun spread
+        if 'spread_angle' in self.effect:
+            player.spread_angle += float(self.effect['spread_angle'])
+        
+        # Spiral shot
+        if 'spiral_shot' in self.effect:
+            player.spiral_shot = True
+        
+        # Black hole
+        if 'blackhole_chance' in self.effect:
+            player.blackhole_chance += float(self.effect['blackhole_chance'])
+        if 'blackhole_radius' in self.effect:
+            player.blackhole_radius = max(player.blackhole_radius, float(self.effect['blackhole_radius']))
+        
         # Ability upgrades
         if 'dash_charges' in self.effect:
             player.max_dash_charges += int(self.effect['dash_charges'])
@@ -261,6 +310,52 @@ class Upgrade:
             player.low_hp_speed += float(self.effect['low_hp_speed'])
         if 'low_hp_threshold' in self.effect:
             player.low_hp_threshold = float(self.effect['low_hp_threshold'])
+        
+        # MAGE: Spell upgrades
+        if 'spell_unlock' in self.effect:
+            spell_type = self.effect['spell_unlock']
+            # New spell REPLACES current spell (not added to list)
+            player.current_spell = spell_type
+            # Track which spells have been unlocked (for UI/info purposes)
+            if not hasattr(player, 'unlocked_spells'):
+                player.unlocked_spells = []
+            if spell_type not in player.unlocked_spells:
+                player.unlocked_spells.append(spell_type)
+        
+        if 'spell_damage_mult' in self.effect:
+            player.spell_damage_mult *= float(self.effect['spell_damage_mult'])
+        
+
+        if 'spell_size_mult' in self.effect:
+            player.spell_size_mult *= float(self.effect['spell_size_mult'])
+        
+        if 'max_mana' in self.effect:
+            old_max = player.max_mana
+            player.max_mana += float(self.effect['max_mana'])
+            player.mana += player.max_mana - old_max
+        
+        if 'mana_regen' in self.effect:
+            player.mana_regen += float(self.effect['mana_regen'])
+        
+        # BOMBER: Mine upgrades
+        if 'mine_damage' in self.effect:
+            player.mine_damage += float(self.effect['mine_damage'])
+        
+        if 'mine_radius' in self.effect:
+            player.mine_radius += float(self.effect['mine_radius'])
+        
+        if 'mine_charges' in self.effect:
+            player.max_mine_charges += int(self.effect['mine_charges'])
+            player.mine_charges = player.max_mine_charges
+        
+        if 'mine_cooldown_reduction' in self.effect:
+            player.mine_cooldown -= float(self.effect['mine_cooldown_reduction'])
+        
+        if 'mine_trigger_time' in self.effect:
+            player.mine_trigger_time = max(0.5, player.mine_trigger_time + float(self.effect['mine_trigger_time']))
+        
+        if 'mine_clusters' in self.effect:
+            player.mine_cluster_count = max(player.mine_cluster_count, int(self.effect['mine_clusters']))
 
 @dataclass
 class Item:
@@ -654,6 +749,69 @@ class Entity:
         return distance < (self.size + other.size)
 
 # =============================================================================
+# BLACK HOLE
+# =============================================================================
+
+class BlackHole(Entity):
+    """Black hole that pulls enemies towards it"""
+    def __init__(self, pos: Vec2, radius: float, duration: float = 3.0):
+        super().__init__(pos, radius, (50, 0, 100))
+        self.pull_radius = radius
+        self.pull_strength = 300  # Pixels per second pull force
+        self.lifetime = duration
+        self.damage_per_second = 10
+        self.animation_time = 0
+    
+    def update(self, dt: float):
+        """Update black hole lifetime and animation"""
+        self.lifetime -= dt
+        self.animation_time += dt
+        
+        if self.lifetime <= 0:
+            self.alive = False
+    
+    def pull_enemy(self, enemy: 'Enemy', dt: float):
+        """Apply gravitational pull to enemy"""
+        distance = self.pos.distance_to(enemy.pos)
+        
+        if distance < self.pull_radius and distance > 5:
+            # Pull force increases as enemy gets closer
+            pull_force = self.pull_strength * (1 - distance / self.pull_radius)
+            direction = (self.pos - enemy.pos).normalize()
+            
+            # Apply pull as velocity modification
+            pull_velocity = direction * pull_force * dt
+            enemy.pos = enemy.pos + pull_velocity
+    
+    def draw(self, screen, camera_offset: Vec2):
+        """Draw black hole with swirling animation"""
+        pos = self.pos - camera_offset
+        
+        # Pulsing outer ring
+        pulse = abs(math.sin(self.animation_time * 3)) * 0.2 + 0.8
+        outer_radius = int(self.pull_radius * pulse)
+        
+        # Draw multiple rings for depth
+        for i in range(5):
+            radius = int(outer_radius * (1 - i * 0.15))
+            alpha = int(150 * (1 - i * 0.2))
+            color = (50 + i * 20, 0, 100 + i * 20)
+            pygame.draw.circle(screen, color, pos.to_int_tuple(), radius, 2)
+        
+        # Dark center
+        center_radius = int(self.size * 0.4)
+        pygame.draw.circle(screen, (10, 0, 30), pos.to_int_tuple(), center_radius)
+        
+        # Swirling particles effect
+        for i in range(8):
+            angle = (self.animation_time * 2 + i * math.pi / 4) % (2 * math.pi)
+            dist = self.pull_radius * 0.7
+            particle_x = int(pos.x + math.cos(angle) * dist)
+            particle_y = int(pos.y + math.sin(angle) * dist)
+            particle_size = 2 + int(abs(math.sin(angle + self.animation_time)) * 2)
+            pygame.draw.circle(screen, (100, 50, 150), (particle_x, particle_y), particle_size)
+
+# =============================================================================
 # PROJECTILE
 # =============================================================================
 
@@ -676,6 +834,12 @@ class Projectile(Entity):
         self.homing_strength = 0
         self.chain_count = 0
         self.chain_damage_mult = 0
+        self.ricochet_count = 0
+        self.ricochets_remaining = 0
+        
+        # Black hole effect
+        self.creates_blackhole = False
+        self.blackhole_radius = 0
     
     def update(self, dt: float, dungeon: 'Dungeon'):
         self.lifetime -= dt
@@ -691,7 +855,25 @@ class Projectile(Entity):
         tile_y = int(new_pos.y // TILE_SIZE)
         
         if dungeon.is_wall(tile_x, tile_y):
-            self.alive = False
+            # Ricochet if available
+            if self.ricochets_remaining > 0:
+                # Determine which axis hit the wall
+                old_tile_x = int(self.pos.x // TILE_SIZE)
+                old_tile_y = int(self.pos.y // TILE_SIZE)
+                
+                # Check if X or Y changed to determine bounce direction
+                if tile_x != old_tile_x:
+                    # Hit vertical wall - reflect X velocity
+                    self.velocity.x *= -1
+                if tile_y != old_tile_y:
+                    # Hit horizontal wall - reflect Y velocity
+                    self.velocity.y *= -1
+                
+                self.ricochets_remaining -= 1
+                # Move away from wall slightly
+                self.pos = self.pos + self.velocity * dt * 2
+            else:
+                self.alive = False
             return
         
         self.pos = new_pos
@@ -715,15 +897,36 @@ class Projectile(Entity):
 
 class Player(Entity):
     """Player character"""
-    def __init__(self, pos: Vec2):
+    def __init__(self, pos: Vec2, player_class: PlayerClass = PlayerClass.SCOUT):
         super().__init__(pos, 12, COLOR_PLAYER)
+
+        self.player_class = player_class
+        
+        # Class-specific base stats
+        if player_class == PlayerClass.SCOUT:
+            base_damage = 15
+            base_attack_speed = 1.0
+            self.color = (100, 200, 255)
+        elif player_class == PlayerClass.MAGE:
+            base_damage = 18
+            base_attack_speed = 0.8
+            self.color = (200, 100, 255)
+        elif player_class == PlayerClass.BOMBER:
+            base_damage = 25
+            base_attack_speed = 0.5
+            self.color = (255, 150, 50)
+        else:
+            base_damage = 15
+            base_attack_speed = 1.0
+            self.color = COLOR_PLAYER
+
         self.stats = Stats(
             max_health=100,
             health=100,
-            damage=15,
+            damage=base_damage,
             defense=0,
             speed=200,
-            attack_speed=0.3
+            attack_speed=base_attack_speed
         )
         self.items: List[Item] = []
         self.upgrades: List[Upgrade] = []
@@ -760,13 +963,62 @@ class Player(Entity):
         self.chain_count = 0
         self.chain_damage = 0
         
+        # Ricochet
+        self.ricochet_count = 0
+        
+        # Spread angle
+        self.spread_angle = 0.3  # Base spread angle for multi-shot
+        
+        # Spiral shot
+        self.spiral_shot = False
+        
+        # Black hole
+        self.blackhole_chance = 0
+        self.blackhole_radius = 0
+        
         # Player abilities
         self.lifesteal = 0  # Percentage of damage healed
         self.health_regen = 0  # Health per second
         self.thorns_damage = 0  # Damage reflected to attackers
         self.dodge_chance = 0  # Chance to avoid damage
         self.retaliation_damage = 0  # Damage dealt when hit
-        self.dash_trail_damage = 0  # Damage from dash trail
+        self.dash_trail_damage = 0
+        
+        # MAGE-SPECIFIC
+        self.unlocked_spells = []
+        self.current_spell = None
+        self.spell_damage_mult = 1.0
+        self.spell_size_mult = 1.0
+        self.spell_duration_mult = 1.0
+        self.max_mana = 100 if player_class == PlayerClass.MAGE else 0
+        self.mana = 100 if player_class == PlayerClass.MAGE else 0
+        self.mana_regen = 10 if player_class == PlayerClass.MAGE else 0
+        
+        # Spell-specific upgrades (only apply to current spell)
+        self.spell_projectile_count = 1  # For missile-type spells
+        self.spell_chain_count = 0  # For chain spells
+        self.spell_pierce = False  # Does spell pierce
+        self.spell_explosion_mult = 1.0  # Explosion size multiplier
+        self.spell_cast_speed_mult = 1.0  # Projectile speed
+        self.spell_lifesteal = 0.0  # Lifesteal from spells
+        self.spell_crit_chance = 0.0  # Spell crit chance
+        self.spell_crit_mult = 2.0  # Spell crit multiplier
+        self.spell_mana_cost_mult = 1.0  # Mana cost multiplier
+        self.spell_range_mult = 1.0  # Range/distance multiplier
+        
+        # BOMBER-SPECIFIC
+        self.mine_damage = 50 if player_class == PlayerClass.BOMBER else 0
+        self.mine_radius = 80 if player_class == PlayerClass.BOMBER else 0
+        self.mine_cooldown = 1.5 if player_class == PlayerClass.BOMBER else 0
+        self.mine_timer = 0
+        self.max_mine_charges = 1 if player_class == PlayerClass.BOMBER else 0
+        self.mine_charges = 1 if player_class == PlayerClass.BOMBER else 0
+        self.mine_charge_timer = 0
+        self.mine_trigger_time = 3.0 if player_class == PlayerClass.BOMBER else 0
+        self.mine_cluster_count = 1 if player_class == PlayerClass.BOMBER else 1
+        self.mine_chain_reaction = False
+        self.mine_stun_duration = 0
+  # Damage from dash trail
         self.damage_immunity_threshold = 0  # Ignore damage below this
         self.berserk_threshold = 0  # HP% to trigger berserk
         self.berserk_mult = 1.0  # Damage multiplier when berserk
@@ -792,10 +1044,26 @@ class Player(Entity):
         self.dash_duration = max(0, self.dash_duration - dt)
         self.invulnerable_time = max(0, self.invulnerable_time - dt)
         
-        # Recharge dash
-        if self.dash_cooldown == 0 and self.dash_charges < self.max_dash_charges:
-            self.dash_charges += 1
-            self.dash_cooldown = self.dash_base_cooldown
+        # Recharge dash (Scout only)
+        if self.player_class == PlayerClass.SCOUT:
+            if self.dash_cooldown == 0 and self.dash_charges < self.max_dash_charges:
+                self.dash_charges += 1
+                self.dash_cooldown = self.dash_base_cooldown
+        
+        # Mage: Mana regeneration
+        if self.player_class == PlayerClass.MAGE:
+            if self.mana < self.max_mana:
+                self.mana = min(self.max_mana, self.mana + self.mana_regen * dt)
+        
+        # Bomber: Recharge mines
+        if self.player_class == PlayerClass.BOMBER:
+            if self.mine_timer > 0:
+                self.mine_timer = max(0, self.mine_timer - dt)
+            if self.mine_charges < self.max_mine_charges:
+                self.mine_charge_timer += dt
+                if self.mine_charge_timer >= self.mine_cooldown:
+                    self.mine_charges += 1
+                    self.mine_charge_timer = 0
         
         # Health regeneration
         if self.health_regen > 0:
@@ -863,11 +1131,18 @@ class Player(Entity):
             proj.homing_strength = self.homing_strength
             proj.chain_count = self.chain_count
             proj.chain_damage_mult = self.chain_damage
+            proj.ricochets_remaining = self.ricochet_count
+            
+            # Check for black hole creation (chance-based)
+            if self.blackhole_chance > 0 and random.random() < self.blackhole_chance:
+                proj.creates_blackhole = True
+                proj.blackhole_radius = self.blackhole_radius
+            
             projectiles.append(proj)
         else:
             # Multiple projectiles in a spread
             base_angle = math.atan2(direction.y, direction.x)
-            spread = 0.3  # Radians
+            spread = self.spread_angle  # Use player's spread angle
             
             for i in range(self.projectile_count):
                 offset = (i - (self.projectile_count - 1) / 2) * spread / max(1, self.projectile_count - 1)
@@ -882,12 +1157,21 @@ class Player(Entity):
                 proj.homing_strength = self.homing_strength
                 proj.chain_count = self.chain_count
                 proj.chain_damage_mult = self.chain_damage
+                proj.ricochets_remaining = self.ricochet_count
+                
+                # Check for black hole creation (chance-based)
+                if self.blackhole_chance > 0 and random.random() < self.blackhole_chance:
+                    proj.creates_blackhole = True
+                    proj.blackhole_radius = self.blackhole_radius
+                
                 projectiles.append(proj)
         
         return projectiles
     
     def dash(self):
-        """Activate dash ability"""
+        """Activate dash ability (Scout only)"""
+        if self.player_class != PlayerClass.SCOUT:
+            return False
         if self.dash_charges <= 0:
             return False
         
@@ -897,6 +1181,72 @@ class Player(Entity):
         
         self.dash_duration = 0.2
         self.invulnerable_time = 0.2 + self.invuln_duration_bonus
+        return True
+    
+    def use_ability(self):
+        """Use class-specific ability - returns True if ability was used"""
+        if self.player_class == PlayerClass.SCOUT:
+            return self.dash()
+        elif self.player_class == PlayerClass.MAGE:
+            return self.cast_spell()
+        elif self.player_class == PlayerClass.BOMBER:
+            return self.place_mine()
+        return False
+    
+    def cast_spell(self):
+        """Cast current spell (Mage only) - returns mana cost if successful, 0 if failed"""
+        if self.player_class != PlayerClass.MAGE:
+            return 0
+        if self.current_spell is None:
+            return 0
+        
+        # Calculate mana cost based on spell type
+        mana_costs = {
+            SpellType.FIREBALL: 15,
+            SpellType.ICE_SHARD: 12,
+            SpellType.LIGHTNING_BOLT: 25,
+            SpellType.METEOR: 35,
+            SpellType.FROST_NOVA: 30,
+            SpellType.CHAIN_LIGHTNING: 40,
+            SpellType.ARCANE_MISSILES: 20,
+            SpellType.FLAME_WAVE: 18,
+            SpellType.TELEPORT: 25,
+            SpellType.TIME_STOP: 50,
+            SpellType.POISON_CLOUD: 20,
+            SpellType.VOID_ZONE: 25,
+            SpellType.HEAL: 40,
+            SpellType.WIND_BLAST: 15,
+            SpellType.GRAVITY_WELL: 30,
+            SpellType.ARCANE_EXPLOSION: 45,
+            SpellType.METEOR_SHOWER: 60,
+            SpellType.THUNDER_STORM: 50,
+            SpellType.INFERNO: 55,
+            SpellType.BLIZZARD: 50,
+            SpellType.DEATH_RAY: 35,
+        }
+        
+        base_cost = mana_costs.get(self.current_spell, 20)
+        actual_cost = base_cost * self.spell_mana_cost_mult
+        
+        # Check if player has enough mana
+        if self.mana < actual_cost:
+            return 0  # Not enough mana
+        
+        # Consume mana
+        self.mana -= actual_cost
+        return actual_cost
+    
+    def place_mine(self):
+        """Place a mine (Bomber only)"""
+        if self.player_class != PlayerClass.BOMBER:
+            return False
+        if self.mine_charges <= 0:
+            return False
+        if self.mine_timer > 0:
+            return False
+        
+        self.mine_charges -= 1
+        self.mine_timer = self.mine_cooldown
         return True
     
     def take_damage(self, amount: float, particles: ParticleSystem, attacker: Optional['Enemy'] = None) -> float:
@@ -1019,24 +1369,24 @@ class Enemy(Entity):
         self.enemy_type = enemy_type
         self.floor_number = floor_number
         
-        # BRUTAL late game scaling
-        base_scale = 1 + (floor_number - 1) * 0.5  # Increased from 0.4
+        # More reasonable scaling - was way too brutal
+        base_scale = 1 + (floor_number - 1) * 0.3  # Reduced from 0.5
         
-        # Exponential scaling after floor 5
+        # Gentler late game scaling
         if floor_number > 5:
-            late_scale = 1 + (floor_number - 5) * 0.6
+            late_scale = 1 + (floor_number - 5) * 0.35  # Reduced from 0.6
         else:
             late_scale = 1.0
         
-        # Even more brutal after floor 10
+        # Still challenging but not impossible after floor 10
         if floor_number > 10:
-            ultra_scale = 1 + (floor_number - 10) * 0.8
+            ultra_scale = 1 + (floor_number - 10) * 0.4  # Reduced from 0.8
         else:
             ultra_scale = 1.0
         
-        # Endgame nightmare after floor 15
+        # Endgame difficulty after floor 15
         if floor_number > 15:
-            nightmare_scale = 1 + (floor_number - 15) * 1.2
+            nightmare_scale = 1 + (floor_number - 15) * 0.6  # Reduced from 1.2
         else:
             nightmare_scale = 1.0
         
@@ -1470,6 +1820,443 @@ class UpgradeGenerator:
             if player.projectile_count >= 3:
                 available.append(('doubleshot', {
                     'name': 'Double Barrel',
+                    'description': f'+2 projectiles at once',
+                    'effect': {'projectile_count': 2},
+                    'color': (255, 180, 80)
+                }))
+            
+            if player.projectile_count >= 5:
+                available.append(('tripleshot', {
+                    'name': 'Triple Threat',
+                    'description': f'+3 projectiles at once',
+                    'effect': {'projectile_count': 3},
+                    'color': (255, 160, 60)
+                }))
+        
+        # Damage upgrades (many tiers)
+        available.extend([
+            ('damage1', {
+                'name': 'Raw Power',
+                'description': f'+{10 + floor * 2} damage',
+                'effect': {'damage': 10 + floor * 2},
+                'color': (255, 100, 100)
+            }),
+            ('damage2', {
+                'name': 'Devastating Shot',
+                'description': f'+{15 + floor * 3} damage',
+                'effect': {'damage': 15 + floor * 3},
+                'color': (255, 50, 50)
+            }),
+            ('damage3', {
+                'name': 'Overwhelming Force',
+                'description': f'+{20 + floor * 4} damage',
+                'effect': {'damage': 20 + floor * 4},
+                'color': (255, 0, 0)
+            }),
+            ('damage4', {
+                'name': 'Cataclysmic Power',
+                'description': f'+{30 + floor * 5} damage',
+                'effect': {'damage': 30 + floor * 5},
+                'color': (200, 0, 0)
+            }),
+            ('damage5', {
+                'name': 'Apocalypse',
+                'description': f'+{40 + floor * 6} damage',
+                'effect': {'damage': 40 + floor * 6},
+                'color': (150, 0, 0)
+            })
+        ])
+        
+        # Attack speed upgrades
+        if player.stats.attack_speed > 0.05:
+            available.extend([
+                ('attackspeed1', {
+                    'name': 'Rapid Fire',
+                    'description': '25% faster attacks',
+                    'effect': {'attack_speed_mult': 0.75},
+                    'color': (255, 255, 100)
+                }),
+                ('attackspeed2', {
+                    'name': 'Machine Gun',
+                    'description': '40% faster attacks',
+                    'effect': {'attack_speed_mult': 0.6},
+                    'color': (255, 255, 0)
+                }),
+                ('attackspeed3', {
+                    'name': 'Minigun',
+                    'description': '50% faster attacks',
+                    'effect': {'attack_speed_mult': 0.5},
+                    'color': (255, 200, 0)
+                }),
+                ('attackspeed4', {
+                    'name': 'Gatling Cannon',
+                    'description': '60% faster attacks',
+                    'effect': {'attack_speed_mult': 0.4},
+                    'color': (255, 150, 0)
+                })
+            ])
+        
+        # Pierce upgrade
+        if not player.projectile_pierce:
+            available.append(('pierce', {
+                'name': 'Piercing Rounds',
+                'description': 'Projectiles pierce all enemies',
+                'effect': {'projectile_pierce': True},
+                'color': (100, 255, 255)
+            }))
+        
+        # Size upgrades
+        if player.projectile_size < 18:
+            available.extend([
+                ('size1', {
+                    'name': 'Larger Projectiles',
+                    'description': '+2 projectile size',
+                    'effect': {'projectile_size': 2},
+                    'color': (200, 150, 255)
+                }),
+                ('size2', {
+                    'name': 'Massive Rounds',
+                    'description': '+3 projectile size',
+                    'effect': {'projectile_size': 3},
+                    'color': (180, 130, 255)
+                }),
+                ('size3', {
+                    'name': 'Colossal Shots',
+                    'description': '+4 projectile size',
+                    'effect': {'projectile_size': 4},
+                    'color': (160, 110, 255)
+                }),
+                ('size4', {
+                    'name': 'Titanic Rounds',
+                    'description': '+5 projectile size',
+                    'effect': {'projectile_size': 5},
+                    'color': (140, 90, 255)
+                })
+            ])
+        
+        # Projectile speed
+        available.extend([
+            ('proj_speed1', {
+                'name': 'Accelerated Rounds',
+                'description': '+50% projectile speed',
+                'effect': {'projectile_speed_mult': 1.5},
+                'color': (255, 180, 100)
+            }),
+            ('proj_speed2', {
+                'name': 'Hypersonic',
+                'description': '+100% projectile speed',
+                'effect': {'projectile_speed_mult': 2.0},
+                'color': (255, 160, 80)
+            }),
+            ('proj_speed3', {
+                'name': 'Lightspeed',
+                'description': '+150% projectile speed',
+                'effect': {'projectile_speed_mult': 2.5},
+                'color': (255, 140, 60)
+            })
+        ])
+        
+        # Critical strike (stackable)
+        available.extend([
+            ('crit1', {
+                'name': 'Critical Strike',
+                'description': '+20% crit, 2x damage',
+                'effect': {'crit_chance': 0.2, 'crit_multiplier': 2.0},
+                'color': (255, 215, 0)
+            }),
+            ('crit2', {
+                'name': 'Deadly Precision',
+                'description': '+15% crit, 3x damage',
+                'effect': {'crit_chance': 0.15, 'crit_multiplier': 3.0},
+                'color': (255, 200, 0)
+            }),
+            ('crit3', {
+                'name': 'Assassin\'s Mark',
+                'description': '+10% crit, 4x damage',
+                'effect': {'crit_chance': 0.1, 'crit_multiplier': 4.0},
+                'color': (255, 185, 0)
+            }),
+            ('crit4', {
+                'name': 'Executioner',
+                'description': '+8% crit, 5x damage',
+                'effect': {'crit_chance': 0.08, 'crit_multiplier': 5.0},
+                'color': (255, 170, 0)
+            })
+        ])
+        
+        # Explosive rounds (upgradeable)
+        if player.explosion_radius == 0:
+            available.append(('explosive1', {
+                'name': 'Explosive Rounds',
+                'description': 'Shots explode on hit',
+                'effect': {'explosion_radius': 50, 'explosion_damage': 0.5},
+                'color': (255, 100, 0)
+            }))
+        elif player.explosion_radius < 150:
+            available.extend([
+                ('explosive_up', {
+                    'name': 'Bigger Explosions',
+                    'description': '+30 explosion radius',
+                    'effect': {'explosion_radius': 30, 'explosion_damage': 0.15},
+                    'color': (255, 80, 0)
+                }),
+                ('explosive_up2', {
+                    'name': 'Mega Blast',
+                    'description': '+50 explosion radius',
+                    'effect': {'explosion_radius': 50, 'explosion_damage': 0.25},
+                    'color': (255, 60, 0)
+                })
+            ])
+        
+        # Homing projectiles
+        if player.homing_strength == 0:
+            available.append(('homing1', {
+                'name': 'Seeking Shots',
+                'description': 'Projectiles track enemies',
+                'effect': {'homing_strength': 0.5},
+                'color': (200, 100, 255)
+            }))
+        elif player.homing_strength < 0.9:
+            available.extend([
+                ('homing_up', {
+                    'name': 'Perfect Tracking',
+                    'description': '+30% homing strength',
+                    'effect': {'homing_strength': 0.3},
+                    'color': (180, 80, 255)
+                }),
+                ('homing_up2', {
+                    'name': 'Magnetic Lock',
+                    'description': '+40% homing strength',
+                    'effect': {'homing_strength': 0.4},
+                    'color': (160, 60, 255)
+                })
+            ])
+        
+        # Chain lightning (upgradeable)
+        if player.chain_count == 0:
+            available.append(('chain1', {
+                'name': 'Chain Lightning',
+                'description': 'Hits jump to 2 enemies',
+                'effect': {'chain_count': 2, 'chain_damage': 0.6},
+                'color': (150, 200, 255)
+            }))
+        elif player.chain_count < 8:
+            available.extend([
+                ('chain_up', {
+                    'name': 'Forked Lightning',
+                    'description': '+2 chain targets',
+                    'effect': {'chain_count': 2, 'chain_damage': 0.1},
+                    'color': (130, 180, 255)
+                }),
+                ('chain_up2', {
+                    'name': 'Arc Storm',
+                    'description': '+3 chain targets',
+                    'effect': {'chain_count': 3, 'chain_damage': 0.15},
+                    'color': (110, 160, 255)
+                })
+            ])
+        
+        # Ricochet
+        if player.ricochet_count == 0:
+            available.append(('ricochet', {
+                'name': 'Ricochet',
+                'description': 'Projectiles bounce 2 times',
+                'effect': {'ricochet_count': 2},
+                'color': (255, 255, 150)
+            }))
+        elif player.ricochet_count < 6:
+            available.extend([
+                ('ricochet_up', {
+                    'name': 'Multi-Bounce',
+                    'description': '+2 bounces',
+                    'effect': {'ricochet_count': 2},
+                    'color': (255, 255, 130)
+                }),
+                ('ricochet_up2', {
+                    'name': 'Pinball',
+                    'description': '+3 bounces',
+                    'effect': {'ricochet_count': 3},
+                    'color': (255, 255, 110)
+                })
+            ])
+        
+        # Shotgun spread
+        available.extend([
+            ('shotgun', {
+                'name': 'Shotgun Spread',
+                'description': 'Wider projectile spread',
+                'effect': {'spread_angle': 0.2},
+                'color': (255, 150, 150)
+            }),
+            ('shotgun2', {
+                'name': 'Scatter Shot',
+                'description': 'Much wider spread',
+                'effect': {'spread_angle': 0.3},
+                'color': (255, 130, 130)
+            })
+        ])
+        
+        # Projectile lifetime
+        available.extend([
+            ('lifetime1', {
+                'name': 'Extended Range',
+                'description': 'Projectiles last 2x longer',
+                'effect': {'projectile_lifetime_mult': 2.0},
+                'color': (150, 255, 200)
+            }),
+            ('lifetime2', {
+                'name': 'Infinite Range',
+                'description': 'Projectiles last 3x longer',
+                'effect': {'projectile_lifetime_mult': 3.0},
+                'color': (130, 255, 180)
+            })
+        ])
+        
+        # Split shot (projectile splits on hit)
+        if not hasattr(player, 'split_count') or player.split_count == 0:
+            available.append(('split', {
+                'name': 'Split Shot',
+                'description': 'Projectiles split into 2 on hit',
+                'effect': {'split_count': 2},
+                'color': (200, 255, 100)
+            }))
+        
+        # Laser beam (continuous damage)
+        if not hasattr(player, 'laser_mode') or not player.laser_mode:
+            available.append(('laser', {
+                'name': 'Laser Beam',
+                'description': 'Hold to fire continuous beam',
+                'effect': {'laser_mode': True},
+                'color': (255, 50, 150)
+            }))
+        
+        # Boomerang (returns to player)
+        if not hasattr(player, 'boomerang_mode') or not player.boomerang_mode:
+            available.append(('boomerang', {
+                'name': 'Boomerang',
+                'description': 'Projectiles return to you',
+                'effect': {'boomerang_mode': True},
+                'color': (100, 200, 200)
+            }))
+        
+        # Orbital shots
+        if not hasattr(player, 'orbital_count') or player.orbital_count == 0:
+            available.append(('orbital', {
+                'name': 'Orbital Strike',
+                'description': '2 projectiles orbit you',
+                'effect': {'orbital_count': 2},
+                'color': (150, 150, 255)
+            }))
+        
+        # Shotgun blast (fires all shots instantly)
+        if not hasattr(player, 'shotgun_blast') or not player.shotgun_blast:
+            available.append(('blast', {
+                'name': 'Shotgun Blast',
+                'description': 'Fire all shots at once',
+                'effect': {'shotgun_blast': True},
+                'color': (255, 100, 100)
+            }))
+        
+        # Spiral pattern
+        if not player.spiral_shot:
+            available.append(('spiral', {
+                'name': 'Spiral Shot',
+                'description': 'Shots spiral in a pattern',
+                'effect': {'spiral_shot': True},
+                'color': (180, 255, 180)
+            }))
+        
+        # Combo upgrades (powerful combinations)
+        available.extend([
+            ('combo1', {
+                'name': 'Balanced Arsenal',
+                'description': f'+{5 + floor} dmg, +15% speed',
+                'effect': {'damage': 5 + floor, 'attack_speed_mult': 0.85},
+                'color': (255, 150, 100)
+            }),
+            ('combo2', {
+                'name': 'Sharpshooter',
+                'description': f'+{8 + floor} dmg, +2 size',
+                'effect': {'damage': 8 + floor, 'projectile_size': 2},
+                'color': (255, 170, 120)
+            }),
+            ('combo3', {
+                'name': 'Spray and Pray',
+                'description': '+2 shots, +20% speed',
+                'effect': {'projectile_count': 2, 'attack_speed_mult': 0.8},
+                'color': (255, 190, 140)
+            }),
+            ('combo4', {
+                'name': 'Obliterator',
+                'description': f'+{12 + floor * 2} dmg, +1 shot, +1 size',
+                'effect': {'damage': 12 + floor * 2, 'projectile_count': 1, 'projectile_size': 1},
+                'color': (255, 120, 80)
+            }),
+            ('combo5', {
+                'name': 'Glass Cannon',
+                'description': f'+{25 + floor * 3} dmg, +50% speed',
+                'effect': {'damage': 25 + floor * 3, 'attack_speed_mult': 0.5},
+                'color': (255, 80, 80)
+            }),
+            ('combo6', {
+                'name': 'Explosive Barrage',
+                'description': '+2 shots, +25 explosion radius',
+                'effect': {'projectile_count': 2, 'explosion_radius': 25, 'explosion_damage': 0.3},
+                'color': (255, 120, 0)
+            }),
+            ('combo7', {
+                'name': 'Lightning Storm',
+                'description': '+2 chains, +3 shots',
+                'effect': {'chain_count': 2, 'projectile_count': 3},
+                'color': (150, 150, 255)
+            }),
+            ('combo8', {
+                'name': 'Sniper Elite',
+                'description': f'+{15 + floor * 3} dmg, +20% crit, pierce',
+                'effect': {'damage': 15 + floor * 3, 'crit_chance': 0.2, 'projectile_pierce': True},
+                'color': (255, 200, 150)
+            })
+        ])
+        
+        # Filter out already offered
+        available = [u for u in available if u[0] not in UpgradeGenerator.offered_upgrades]
+        
+        if not available:
+            # Fallback
+            available.append(('damage_fallback', {
+                'name': 'More Power',
+                'description': f'+{8 + floor * 2} damage',
+                'effect': {'damage': 8 + floor * 2},
+                'color': (255, 120, 120)
+            }))
+        
+        chosen = random.choice(available)
+        UpgradeGenerator.offered_upgrades.add(chosen[0])
+        
+        data = chosen[1]
+        return Upgrade(
+            name=data['name'],
+            upgrade_type=UpgradeType.WEAPON,
+            description=data['description'],
+            icon_color=data['color'],
+            effect=data['effect'],
+            rarity_color=(255, 200, 100)
+        )
+        """Generate a weapon upgrade"""
+        available = []
+        
+        # Multi-shot upgrades
+        if player.projectile_count < 10:
+            available.append(('multishot', {
+                'name': f'Multi-Shot {player.projectile_count + 1}',
+                'description': f'Fire {player.projectile_count + 1} projectiles',
+                'effect': {'projectile_count': 1},
+                'color': (255, 200, 100)
+            }))
+            
+            if player.projectile_count >= 3:
+                available.append(('doubleshot', {
+                    'name': 'Double Barrel',
                     'description': f'Fire {player.projectile_count + 2} projectiles',
                     'effect': {'projectile_count': 2},
                     'color': (255, 180, 80)
@@ -1770,296 +2557,281 @@ class UpgradeGenerator:
     
     @staticmethod
     def _generate_ability_upgrade(floor: int, player: 'Player') -> Upgrade:
-        """Generate an ability upgrade"""
+        """Generate a class-specific ability upgrade"""
         available = []
         
-        # Dash charges
-        if player.max_dash_charges < 7:
-            available.append(('dash_charges', {
-                'name': f'Extra Dash Charge',
-                'description': f'{player.max_dash_charges + 1} dash charges',
-                'effect': {'dash_charges': 1},
-                'color': (100, 200, 255)
-            }))
+        # ===== SCOUT UPGRADES =====
+        if player.player_class == PlayerClass.SCOUT:
+            # Dash charges
+            if player.max_dash_charges < 7:
+                available.append(('scout_dash_charges', {
+                    'name': 'Swift Dash',
+                    'description': f'+1 dash charge ({player.max_dash_charges + 1} total)',
+                    'effect': {'dash_charges': 1},
+                    'color': (100, 200, 255)
+                }))
             
-            if player.max_dash_charges >= 2:
-                available.append(('double_charges', {
-                    'name': 'Double Charge',
-                    'description': f'+2 dash charges',
-                    'effect': {'dash_charges': 2},
-                    'color': (80, 180, 255)
+            # Dash cooldown
+            if player.dash_base_cooldown > 0.3:
+                available.append(('scout_dash_cooldown', {
+                    'name': 'Lightning Dash',
+                    'description': 'Reduce cooldown by 0.3s',
+                    'effect': {'dash_cooldown_reduction': 0.7},
+                    'color': (150, 220, 255)
+                }))
+            
+            # Invulnerability
+            if player.invuln_duration_bonus < 2.0:
+                available.append(('scout_invuln', {
+                    'name': 'Phase Dash',
+                    'description': '+0.5s invulnerability',
+                    'effect': {'invuln_duration': 0.5},
+                    'color': (180, 230, 255)
+                }))
+            
+            # Dash damage
+            if player.dash_damage == 0:
+                available.append(('scout_dash_damage', {
+                    'name': 'Impact Dash',
+                    'description': f'Dash deals {20 + floor * 5} damage',
+                    'effect': {'dash_damage': 20 + floor * 5},
+                    'color': (140, 200, 255)
+                }))
+            elif player.dash_damage < 100:
+                available.append(('scout_dash_damage_up', {
+                    'name': 'Greater Impact',
+                    'description': f'+{15 + floor * 3} dash damage',
+                    'effect': {'dash_damage': 15 + floor * 3},
+                    'color': (140, 200, 255)
                 }))
         
-        # Dash cooldown (multiple tiers)
-        if player.dash_base_cooldown > 0.3:
-            available.append(('dash_cooldown1', {
-                'name': 'Quick Recovery',
-                'description': '30% faster recharge',
-                'effect': {'dash_cooldown_reduction': 0.7},
-                'color': (150, 150, 255)
+        # ===== MAGE UPGRADES =====
+        elif player.player_class == PlayerClass.MAGE:
+            # Can ALWAYS switch to a new spell
+            all_spells = [
+                (SpellType.FIREBALL, "Fireball", "Switch: Explosive projectile", (255, 100, 50)),
+                (SpellType.ICE_SHARD, "Ice Shard", "Switch: Freezing projectile", (100, 200, 255)),
+                (SpellType.LIGHTNING_BOLT, "Lightning Bolt", "Switch: Instant strikes", (255, 255, 100)),
+                (SpellType.METEOR, "Meteor", "Switch: Delayed impact", (255, 150, 50)),
+                (SpellType.FROST_NOVA, "Frost Nova", "Switch: Area freeze", (150, 220, 255)),
+                (SpellType.CHAIN_LIGHTNING, "Chain Lightning", "Switch: Enemy chains", (200, 200, 255)),
+                (SpellType.ARCANE_MISSILES, "Arcane Missiles", "Switch: Homing missiles", (200, 100, 255)),
+                (SpellType.FLAME_WAVE, "Flame Wave", "Switch: Wide fire arc", (255, 150, 100)),
+                (SpellType.TELEPORT, "Blink", "Switch: Instant teleport", (150, 100, 255)),
+                (SpellType.TIME_STOP, "Time Stop", "Switch: Freeze enemies", (100, 100, 200)),
+                (SpellType.POISON_CLOUD, "Poison Cloud", "Switch: Toxic DoT zone", (100, 255, 100)),
+                (SpellType.VOID_ZONE, "Void Zone", "Switch: Void damage zone", (100, 50, 150)),
+                (SpellType.HEAL, "Healing Light", "Switch: Restore health", (255, 220, 150)),
+                (SpellType.WIND_BLAST, "Wind Blast", "Switch: Push enemies", (200, 230, 255)),
+                (SpellType.GRAVITY_WELL, "Gravity Well", "Switch: Pull enemies", (150, 100, 200)),
+                (SpellType.ARCANE_EXPLOSION, "Arcane Explosion", "Switch: Massive burst", (220, 150, 255)),
+                (SpellType.METEOR_SHOWER, "Meteor Shower", "Switch: Multi meteors", (255, 180, 100)),
+                (SpellType.THUNDER_STORM, "Thunder Storm", "Switch: Lightning storm", (230, 230, 150)),
+                (SpellType.INFERNO, "Inferno", "Switch: Fire zone", (255, 100, 50)),
+                (SpellType.BLIZZARD, "Blizzard", "Switch: Freeze storm", (180, 220, 255)),
+                (SpellType.DEATH_RAY, "Death Ray", "Switch: Destruction beam", (200, 50, 200)),
+            ]
+            
+            # Always allow switching spells
+            for spell_type, name, desc, color in all_spells:
+                if spell_type != player.current_spell:  # Don't offer current spell
+                    available.append((f'mage_spell_{spell_type.value}', {
+                        'name': name,
+                        'description': desc,
+                        'effect': {'spell_unlock': spell_type},
+                        'color': color
+                    }))
+            
+            # If player has a spell, offer 20+ upgrades specific to that spell
+            if player.current_spell:
+                # Universal spell upgrades (work for all spells)
+                available.extend([
+                    ('mage_spell_damage1', {
+                        'name': 'Spell Power I',
+                        'description': '+20% spell damage',
+                        'effect': {'spell_damage_mult': 1.2},
+                        'color': (200, 100, 255)
+                    }),
+                    ('mage_spell_damage2', {
+                        'name': 'Spell Power II',
+                        'description': '+35% spell damage',
+                        'effect': {'spell_damage_mult': 1.35},
+                        'color': (180, 80, 255)
+                    }),
+                    ('mage_mana_eff1', {
+                        'name': 'Mana Efficiency I',
+                        'description': '-20% mana cost',
+                        'effect': {'spell_mana_cost_mult': 0.8},
+                        'color': (130, 90, 255)
+                    }),
+                    ('mage_mana_eff2', {
+                        'name': 'Mana Efficiency II',
+                        'description': '-40% mana cost',
+                        'effect': {'spell_mana_cost_mult': 0.6},
+                        'color': (110, 70, 255)
+                    }),
+                    ('mage_spell_size1', {
+                        'name': 'Enlarged Spell',
+                        'description': '+25% spell size/range',
+                        'effect': {'spell_size_mult': 1.25},
+                        'color': (220, 140, 255)
+                    }),
+                    ('mage_spell_size2', {
+                        'name': 'Massive Spell',
+                        'description': '+50% spell size/range',
+                        'effect': {'spell_size_mult': 1.5},
+                        'color': (200, 120, 255)
+                    }),
+                    ('mage_mana_pool', {
+                        'name': 'Mana Reserves',
+                        'description': '+50 max mana',
+                        'effect': {'max_mana': 50},
+                        'color': (150, 100, 255)
+                    }),
+                    ('mage_mana_regen', {
+                        'name': 'Mana Regeneration',
+                        'description': '+5 mana/sec',
+                        'effect': {'mana_regen': 5},
+                        'color': (170, 110, 255)
+                    }),
+                    ('mage_spell_pierce', {
+                        'name': 'Piercing Magic',
+                        'description': 'Spells pierce enemies',
+                        'effect': {'spell_pierce': True},
+                        'color': (190, 130, 255)
+                    }),
+                    ('mage_spell_lifesteal', {
+                        'name': 'Vampiric Spells',
+                        'description': '15% spell lifesteal',
+                        'effect': {'spell_lifesteal': 0.15},
+                        'color': (210, 90, 180)
+                    }),
+                    ('mage_spell_crit', {
+                        'name': 'Critical Magic',
+                        'description': '25% crit chance, 2x damage',
+                        'effect': {'spell_crit_chance': 0.25},
+                        'color': (255, 200, 100)
+                    }),
+                    ('mage_spell_crit_damage', {
+                        'name': 'Devastating Magic',
+                        'description': 'Spell crits deal 3x damage',
+                        'effect': {'spell_crit_mult': 3.0},
+                        'color': (255, 180, 80)
+                    }),
+                    ('mage_mana_efficiency', {
+                        'name': 'Mana Efficiency',
+                        'description': '-30% mana cost',
+                        'effect': {'spell_mana_cost_mult': 0.7},
+                        'color': (130, 90, 255)
+                    }),
+                ])
+                
+                # Spell-specific upgrades based on current spell
+                spell_color = (200, 100, 255)
+                if player.current_spell == SpellType.FIREBALL:
+                    available.extend([
+                        ('fireball_explosion', {'name': 'Bigger Boom', 'description': '+50% explosion size',
+                         'effect': {'spell_explosion_mult': 1.5}, 'color': (255, 120, 50)}),
+                        ('fireball_multishot', {'name': 'Triple Fireball', 'description': 'Fire 3 fireballs',
+                         'effect': {'spell_projectile_count': 3}, 'color': (255, 100, 30)}),
+                        ('fireball_speed', {'name': 'Meteor Speed', 'description': '+100% projectile speed',
+                         'effect': {'spell_cast_speed_mult': 2.0}, 'color': (255, 140, 70)}),
+                    ])
+                elif player.current_spell == SpellType.ARCANE_MISSILES:
+                    available.extend([
+                        ('missiles_count', {'name': 'Barrage', 'description': 'Fire 8 missiles instead of 5',
+                         'effect': {'spell_projectile_count': 8}, 'color': (220, 120, 255)}),
+                        ('missiles_homing', {'name': 'Perfect Tracking', 'description': '+50% homing strength',
+                         'effect': {'spell_range_mult': 1.5}, 'color': (200, 100, 255)}),
+                    ])
+                elif player.current_spell == SpellType.CHAIN_LIGHTNING:
+                    available.extend([
+                        ('chain_count', {'name': 'Forked Lightning', 'description': 'Chain to 8 enemies',
+                         'effect': {'spell_chain_count': 8}, 'color': (220, 220, 255)}),
+                        ('chain_range', {'name': 'Extended Chain', 'description': '+100% chain range',
+                         'effect': {'spell_range_mult': 2.0}, 'color': (200, 200, 255)}),
+                    ])
+                elif player.current_spell == SpellType.FLAME_WAVE:
+                    available.extend([
+                        ('wave_width', {'name': 'Infernal Wave', 'description': 'Fire 11 projectiles',
+                         'effect': {'spell_projectile_count': 11}, 'color': (255, 170, 120)}),
+                        ('wave_pierce', {'name': 'Unstoppable Flames', 'description': 'Flames pierce all',
+                         'effect': {'spell_pierce': True}, 'color': (255, 150, 100)}),
+                    ])
+                # Add more spell-specific upgrades as needed
+        
+        # ===== BOMBER UPGRADES =====
+        elif player.player_class == PlayerClass.BOMBER:
+            # Mine damage
+            available.append(('bomber_damage', {
+                'name': 'Bigger Bombs',
+                'description': f'+{30 + floor * 5} mine damage',
+                'effect': {'mine_damage': 30 + floor * 5},
+                'color': (255, 150, 50)
             }))
             
-            available.append(('dash_cooldown2', {
-                'name': 'Instant Reflex',
-                'description': '50% faster recharge',
-                'effect': {'dash_cooldown_reduction': 0.5},
-                'color': (130, 130, 255)
+            # Mine radius
+            available.append(('bomber_radius', {
+                'name': 'Explosive Radius',
+                'description': '+30 explosion radius',
+                'effect': {'mine_radius': 30},
+                'color': (255, 130, 70)
             }))
             
-            available.append(('dash_cooldown3', {
-                'name': 'Lightning Reflexes',
-                'description': '70% faster recharge',
-                'effect': {'dash_cooldown_reduction': 0.3},
-                'color': (110, 110, 255)
-            }))
-        
-        # Invulnerability duration
-        if player.invuln_duration_bonus < 2.0:
-            available.append(('invuln1', {
-                'name': 'Extended Invulnerability',
-                'description': '+0.3s invuln',
-                'effect': {'invuln_duration': 0.3},
-                'color': (255, 255, 150)
-            }))
+            # Mine charges
+            if player.max_mine_charges < 8:
+                available.append(('bomber_charges', {
+                    'name': 'Mine Stock',
+                    'description': f'+1 mine charge ({player.max_mine_charges + 1} total)',
+                    'effect': {'mine_charges': 1},
+                    'color': (255, 170, 90)
+                }))
             
-            available.append(('invuln2', {
-                'name': 'Prolonged Protection',
-                'description': '+0.5s invuln',
-                'effect': {'invuln_duration': 0.5},
-                'color': (255, 255, 130)
-            }))
+            # Mine cooldown
+            if player.mine_cooldown > 0.5:
+                available.append(('bomber_cooldown', {
+                    'name': 'Quick Deployment',
+                    'description': '-0.5s mine cooldown',
+                    'effect': {'mine_cooldown_reduction': 0.5},
+                    'color': (255, 140, 60)
+                }))
             
-            available.append(('invuln3', {
-                'name': 'Untouchable',
-                'description': '+0.8s invuln',
-                'effect': {'invuln_duration': 0.8},
-                'color': (255, 255, 110)
-            }))
-        
-        # Dash damage (upgradeable)
-        if player.dash_damage == 0:
-            available.append(('dash_damage1', {
-                'name': 'Shockwave Dash',
-                'description': f'Deal {20 + floor * 5} dash damage',
-                'effect': {'dash_damage': 20 + floor * 5},
-                'color': (255, 200, 255)
-            }))
-        elif player.dash_damage < 150:
-            available.append(('dash_damage_up', {
-                'name': 'Greater Shockwave',
-                'description': f'+{15 + floor * 4} dash damage',
-                'effect': {'dash_damage': 15 + floor * 4},
-                'color': (255, 150, 255)
-            }))
+            # Trigger time
+            if player.mine_trigger_time > 1.0:
+                available.append(('bomber_hair_trigger', {
+                    'name': 'Hair Trigger',
+                    'description': 'Mines explode 1s faster',
+                    'effect': {'mine_trigger_time': -1.0},
+                    'color': (255, 120, 50)
+                }))
             
-            available.append(('dash_damage_up2', {
-                'name': 'Catastrophic Impact',
-                'description': f'+{25 + floor * 6} dash damage',
-                'effect': {'dash_damage': 25 + floor * 6},
-                'color': (255, 100, 255)
-            }))
-        
-        # Lifesteal (multiple tiers)
-        if player.lifesteal < 0.8:
-            available.append(('lifesteal1', {
-                'name': 'Vampiric Touch',
-                'description': '+15% lifesteal',
-                'effect': {'lifesteal': 0.15},
-                'color': (200, 50, 100)
-            }))
+            # Cluster bombs
+            if player.mine_cluster_count < 5:
+                available.append(('bomber_cluster', {
+                    'name': 'Cluster Bomb',
+                    'description': f'Place {player.mine_cluster_count + 2} mines in pattern',
+                    'effect': {'mine_clusters': player.mine_cluster_count + 2},
+                    'color': (255, 180, 100)
+                }))
             
-            available.append(('lifesteal2', {
-                'name': 'Blood Magic',
-                'description': '+25% lifesteal',
-                'effect': {'lifesteal': 0.25},
-                'color': (220, 30, 80)
+            # Legendary combo
+            available.append(('bomber_nuclear', {
+                'name': 'Nuclear Option',
+                'description': '+100 damage, +50 radius',
+                'effect': {'mine_damage': 100, 'mine_radius': 50},
+                'color': (255, 220, 150)
             }))
-            
-            available.append(('lifesteal3', {
-                'name': 'Drain Soul',
-                'description': '+35% lifesteal',
-                'effect': {'lifesteal': 0.35},
-                'color': (240, 10, 60)
-            }))
-        
-        # Dodge chance (multiple tiers)
-        if player.dodge_chance < 0.6:
-            available.append(('dodge1', {
-                'name': 'Evasion',
-                'description': '+20% dodge chance',
-                'effect': {'dodge_chance': 0.2},
-                'color': (180, 255, 180)
-            }))
-            
-            available.append(('dodge2', {
-                'name': 'Phantom Step',
-                'description': '+30% dodge chance',
-                'effect': {'dodge_chance': 0.3},
-                'color': (160, 255, 160)
-            }))
-        
-        # Retaliation
-        if player.retaliation_damage < 50:
-            available.append(('retaliation1', {
-                'name': 'Counter Strike',
-                'description': f'Deal {10 + floor * 3} damage when hit',
-                'effect': {'retaliation_damage': 10 + floor * 3},
-                'color': (255, 150, 150)
-            }))
-            
-            available.append(('retaliation2', {
-                'name': 'Vengeful Strike',
-                'description': f'Deal {20 + floor * 5} damage when hit',
-                'effect': {'retaliation_damage': 20 + floor * 5},
-                'color': (255, 130, 130)
-            }))
-        
-        # Dash trail
-        if player.dash_trail_damage == 0:
-            available.append(('dash_trail', {
-                'name': 'Blazing Trail',
-                'description': f'{5 + floor * 2} damage trail',
-                'effect': {'dash_trail_damage': 5 + floor * 2},
-                'color': (255, 180, 50)
-            }))
-        elif player.dash_trail_damage < 40:
-            available.append(('dash_trail_up', {
-                'name': 'Infernal Path',
-                'description': f'+{8 + floor * 3} trail damage',
-                'effect': {'dash_trail_damage': 8 + floor * 3},
-                'color': (255, 160, 30)
-            }))
-        
-        # Damage immunity
-        if player.damage_immunity_threshold < 20:
-            available.append(('immunity1', {
-                'name': 'Resilience',
-                'description': 'Immune to damage under 10',
-                'effect': {'damage_immunity_threshold': 10},
-                'color': (200, 200, 255)
-            }))
-            
-            available.append(('immunity2', {
-                'name': 'Fortitude',
-                'description': 'Immune to damage under 15',
-                'effect': {'damage_immunity_threshold': 15},
-                'color': (180, 180, 255)
-            }))
-        
-        # Berserk mode
-        if player.berserk_threshold == 0:
-            available.append(('berserk1', {
-                'name': 'Last Stand',
-                'description': '+50% damage below 30% HP',
-                'effect': {'berserk_threshold': 0.3, 'berserk_mult': 1.5},
-                'color': (255, 50, 50)
-            }))
-        elif player.berserk_mult < 3.0:
-            available.append(('berserk_up', {
-                'name': 'Primal Rage',
-                'description': 'Berserk +50% more powerful',
-                'effect': {'berserk_mult': 0.5},
-                'color': (255, 30, 30)
-            }))
-        
-        # Heal on kill (upgradeable)
-        if player.heal_on_kill < 40:
-            available.append(('kill_heal1', {
-                'name': 'Soul Harvest',
-                'description': f'+{10 + floor} HP on kill',
-                'effect': {'heal_on_kill': 10 + floor},
-                'color': (150, 255, 150)
-            }))
-            
-            available.append(('kill_heal2', {
-                'name': 'Life Drinker',
-                'description': f'+{15 + floor * 2} HP on kill',
-                'effect': {'heal_on_kill': 15 + floor * 2},
-                'color': (130, 255, 130)
-            }))
-        
-        # Projectile reflection (new)
-        if not hasattr(player, 'projectile_reflect') or player.projectile_reflect == 0:
-            available.append(('reflect', {
-                'name': 'Mirror Shield',
-                'description': '30% chance to reflect projectiles',
-                'effect': {'projectile_reflect': 0.3},
-                'color': (150, 200, 255)
-            }))
-        
-        # Kill streak bonus (new)
-        if not hasattr(player, 'kill_streak_bonus') or player.kill_streak_bonus == 0:
-            available.append(('kill_streak', {
-                'name': 'Momentum',
-                'description': '+5% damage per kill (max 50%)',
-                'effect': {'kill_streak_bonus': 0.05, 'kill_streak_max': 10},
-                'color': (255, 200, 100)
-            }))
-        
-        # Shield on dash (new)
-        if not hasattr(player, 'dash_shield') or player.dash_shield == 0:
-            available.append(('dash_shield', {
-                'name': 'Dash Barrier',
-                'description': f'+{20 + floor * 5} temp shield on dash',
-                'effect': {'dash_shield': 20 + floor * 5},
-                'color': (100, 150, 255)
-            }))
-        
-        # Poison immunity (new)
-        if not hasattr(player, 'status_immunity') or not player.status_immunity:
-            available.append(('immunity_status', {
-                'name': 'Cleansing',
-                'description': 'Immune to poison/burn/freeze',
-                'effect': {'status_immunity': True},
-                'color': (200, 255, 200)
-            }))
-        
-        # Combo abilities
-        available.append(('combo_ability1', {
-            'name': 'Combat Mastery',
-            'description': '+1 dash, 20% faster cooldown',
-            'effect': {'dash_charges': 1, 'dash_cooldown_reduction': 0.8},
-            'color': (180, 200, 255)
-        }))
-        
-        available.append(('combo_ability2', {
-            'name': 'Unstoppable Force',
-            'description': f'+{10 + floor * 2} dash damage, +0.3s invuln',
-            'effect': {'dash_damage': 10 + floor * 2, 'invuln_duration': 0.3},
-            'color': (200, 180, 255)
-        }))
-        
-        available.append(('combo_ability3', {
-            'name': 'Vampire Lord',
-            'description': f'+15% lifesteal, +{10} HP on kill',
-            'effect': {'lifesteal': 0.15, 'heal_on_kill': 10},
-            'color': (180, 50, 120)
-        }))
-        
-        available.append(('combo_ability4', {
-            'name': 'Assassin\'s Creed',
-            'description': f'+2 dash charges, +{15 + floor * 3} dash damage',
-            'effect': {'dash_charges': 2, 'dash_damage': 15 + floor * 3},
-            'color': (200, 150, 255)
-        }))
-        
-        available.append(('combo_ability5', {
-            'name': 'Berserker Fury',
-            'description': '+25% damage below 30% HP, +20% lifesteal',
-            'effect': {'berserk_threshold': 0.3, 'berserk_mult': 1.25, 'lifesteal': 0.2},
-            'color': (255, 100, 100)
-        }))
         
         # Filter out already offered
         available = [u for u in available if u[0] not in UpgradeGenerator.offered_upgrades]
         
         if not available:
             # Fallback
-            available.append(('invuln_fallback', {
-                'name': 'Toughen Up',
-                'description': '+0.2s invuln',
-                'effect': {'invuln_duration': 0.2},
-                'color': (255, 255, 180)
+            available.append(('ability_fallback', {
+                'name': 'Enhanced Ability',
+                'description': 'Improved ability power',
+                'effect': {},
+                'color': (200, 200, 200)
             }))
         
         chosen = random.choice(available)
@@ -2072,185 +2844,10 @@ class UpgradeGenerator:
             description=data['description'],
             icon_color=data['color'],
             effect=data['effect'],
-            rarity_color=(100, 200, 255)
-        )
-        """Generate an ability upgrade"""
-        available = []
-        
-        # Dash charges
-        if player.max_dash_charges < 5:
-            available.append(('dash_charges', {
-                'name': f'Extra Dash Charge',
-                'description': f'{player.max_dash_charges + 1} dash charges total',
-                'effect': {'dash_charges': 1},
-                'color': (100, 200, 255)
-            }))
-        
-        # Dash cooldown
-        if player.dash_base_cooldown > 0.4:
-            available.append(('dash_cooldown1', {
-                'name': 'Quick Recovery',
-                'description': '30% faster dash recharge',
-                'effect': {'dash_cooldown_reduction': 0.7},
-                'color': (150, 150, 255)
-            }))
-            
-            available.append(('dash_cooldown2', {
-                'name': 'Instant Reflex',
-                'description': '50% faster dash recharge',
-                'effect': {'dash_cooldown_reduction': 0.5},
-                'color': (130, 130, 255)
-            }))
-        
-        # Invulnerability duration
-        if player.invuln_duration_bonus < 1.5:
-            available.append(('invuln1', {
-                'name': 'Extended Invulnerability',
-                'description': '+0.3s invulnerability',
-                'effect': {'invuln_duration': 0.3},
-                'color': (255, 255, 150)
-            }))
-            
-            available.append(('invuln2', {
-                'name': 'Prolonged Protection',
-                'description': '+0.5s invulnerability',
-                'effect': {'invuln_duration': 0.5},
-                'color': (255, 255, 130)
-            }))
-        
-        # Dash damage
-        if player.dash_damage == 0:
-            available.append(('dash_damage1', {
-                'name': 'Shockwave Dash',
-                'description': f'Deal {20 + floor * 5} damage while dashing',
-                'effect': {'dash_damage': 20 + floor * 5},
-                'color': (255, 200, 255)
-            }))
-        elif player.dash_damage > 0 and player.dash_damage < 100:
-            available.append(('dash_damage_up', {
-                'name': 'Greater Shockwave',
-                'description': f'+{15 + floor * 4} dash damage',
-                'effect': {'dash_damage': 15 + floor * 4},
-                'color': (255, 150, 255)
-            }))
-        
-        # Lifesteal
-        if player.lifesteal < 0.6:
-            available.append(('lifesteal1', {
-                'name': 'Vampiric Touch',
-                'description': 'Heal for 15% of damage dealt',
-                'effect': {'lifesteal': 0.15},
-                'color': (200, 50, 100)
-            }))
-            
-            available.append(('lifesteal2', {
-                'name': 'Blood Magic',
-                'description': 'Heal for 25% of damage dealt',
-                'effect': {'lifesteal': 0.25},
-                'color': (220, 30, 80)
-            }))
-        
-        # Dodge chance (new mechanic)
-        if not hasattr(player, 'dodge_chance') or player.dodge_chance < 0.4:
-            available.append(('dodge', {
-                'name': 'Evasion',
-                'description': '20% chance to dodge attacks',
-                'effect': {'dodge_chance': 0.2},
-                'color': (180, 255, 180)
-            }))
-        
-        # Retaliation (new mechanic)
-        if not hasattr(player, 'retaliation_damage') or player.retaliation_damage == 0:
-            available.append(('retaliation', {
-                'name': 'Counter Strike',
-                'description': f'Deal {10 + floor * 3} damage when hit',
-                'effect': {'retaliation_damage': 10 + floor * 3},
-                'color': (255, 150, 150)
-            }))
-        
-        # Dash leaves trail (new mechanic)
-        if not hasattr(player, 'dash_trail_damage') or player.dash_trail_damage == 0:
-            available.append(('dash_trail', {
-                'name': 'Blazing Trail',
-                'description': f'Leave damaging trail when dashing',
-                'effect': {'dash_trail_damage': 5 + floor * 2},
-                'color': (255, 180, 50)
-            }))
-        
-        # Damage immunity frames (new mechanic)
-        if not hasattr(player, 'damage_immunity_threshold') or player.damage_immunity_threshold == 0:
-            available.append(('immunity', {
-                'name': 'Resilience',
-                'description': 'Immune to damage under 10',
-                'effect': {'damage_immunity_threshold': 10},
-                'color': (200, 200, 255)
-            }))
-        
-        # Berserk mode (new mechanic)
-        if not hasattr(player, 'berserk_threshold') or player.berserk_threshold == 0:
-            available.append(('berserk', {
-                'name': 'Last Stand',
-                'description': '50% more damage when below 30% HP',
-                'effect': {'berserk_threshold': 0.3, 'berserk_mult': 1.5},
-                'color': (255, 50, 50)
-            }))
-        
-        # Kill heal (new mechanic)
-        if not hasattr(player, 'heal_on_kill') or player.heal_on_kill < 30:
-            available.append(('kill_heal', {
-                'name': 'Soul Harvest',
-                'description': f'Heal {10 + floor} HP on kill',
-                'effect': {'heal_on_kill': 10 + floor},
-                'color': (150, 255, 150)
-            }))
-        
-        # Combo abilities
-        available.append(('combo_ability1', {
-            'name': 'Combat Mastery',
-            'description': '1 dash charge, 20% faster cooldown',
-            'effect': {'dash_charges': 1, 'dash_cooldown_reduction': 0.8},
-            'color': (180, 200, 255)
-        }))
-        
-        available.append(('combo_ability2', {
-            'name': 'Unstoppable Force',
-            'description': f'+{10 + floor * 2} dash damage, +0.2s invuln',
-            'effect': {'dash_damage': 10 + floor * 2, 'invuln_duration': 0.2},
-            'color': (200, 180, 255)
-        }))
-        
-        available.append(('combo_ability3', {
-            'name': 'Vampire Lord',
-            'description': '10% lifesteal, heal 10 HP on kill',
-            'effect': {'lifesteal': 0.1, 'heal_on_kill': 10},
-            'color': (180, 50, 120)
-        }))
-        
-        # Filter out already offered
-        available = [u for u in available if u[0] not in UpgradeGenerator.offered_upgrades]
-        
-        if not available:
-            # Fallback
-            available.append(('invuln_fallback', {
-                'name': 'Toughen Up',
-                'description': '+0.2s invulnerability',
-                'effect': {'invuln_duration': 0.2},
-                'color': (255, 255, 180)
-            }))
-        
-        chosen = random.choice(available)
-        UpgradeGenerator.offered_upgrades.add(chosen[0])
-        
-        data = chosen[1]
-        return Upgrade(
-            name=data['name'],
-            upgrade_type=UpgradeType.ABILITY,
-            description=data['description'],
-            icon_color=data['color'],
-            effect=data['effect'],
-            rarity_color=(100, 200, 255)
+            rarity_color=(150, 200, 255)
         )
     
+    @staticmethod
     @staticmethod
     def _generate_player_upgrade(floor: int, player: 'Player') -> Upgrade:
         """Generate a player stat upgrade"""
@@ -2754,16 +3351,73 @@ class UI:
         # Cooldown indicators
         cd_y = bar_y + bar_height + 10
         
-        # Dash charges display
-        dash_text = f"Dash: {player.dash_charges}/{player.max_dash_charges}"
-        if player.dash_charges == 0:
-            dash_color = (150, 150, 150)
-            if player.dash_cooldown > 0:
-                dash_text += f" ({player.dash_cooldown:.1f}s)"
-        else:
-            dash_color = (100, 255, 100)
+        # Class-specific ability display
+        if player.player_class == PlayerClass.SCOUT:
+            # Dash charges display
+            dash_text = f"Dash: {player.dash_charges}/{player.max_dash_charges}"
+            if player.dash_charges == 0:
+                dash_color = (150, 150, 150)
+                if player.dash_cooldown > 0:
+                    dash_text += f" ({player.dash_cooldown:.1f}s)"
+            else:
+                dash_color = (100, 255, 100)
+            self.draw_text(screen, dash_text, (bar_x, cd_y), self.font_small, dash_color)
         
-        self.draw_text(screen, dash_text, (bar_x, cd_y), self.font_small, dash_color)
+        elif player.player_class == PlayerClass.MAGE:
+            # Mana bar
+            mana_bar_width = 200
+            mana_bar_height = 20
+            pygame.draw.rect(screen, (30, 30, 60), 
+                           (bar_x, cd_y, mana_bar_width, mana_bar_height))
+            mana_pct = player.mana / player.max_mana if player.max_mana > 0 else 0
+            mana_width = int(mana_bar_width * mana_pct)
+            pygame.draw.rect(screen, (100, 100, 255),
+                           (bar_x, cd_y, mana_width, mana_bar_height))
+            pygame.draw.rect(screen, COLOR_TEXT,
+                           (bar_x, cd_y, mana_bar_width, mana_bar_height), 1)
+            mana_text = f"Mana: {int(player.mana)}/{int(player.max_mana)}"
+            self.draw_text(screen, mana_text, 
+                         (bar_x + mana_bar_width // 2, cd_y + mana_bar_height // 2),
+                         self.font_small, COLOR_TEXT, center=True)
+            
+            # Current spell and mana cost
+            cd_y += mana_bar_height + 5
+            if player.current_spell:
+                # Show mana cost for current spell
+                mana_costs = {
+                    SpellType.FIREBALL: 15, SpellType.ICE_SHARD: 12, SpellType.LIGHTNING_BOLT: 25,
+                    SpellType.METEOR: 35, SpellType.FROST_NOVA: 30, SpellType.CHAIN_LIGHTNING: 40,
+                    SpellType.ARCANE_MISSILES: 20, SpellType.FLAME_WAVE: 18, SpellType.TELEPORT: 25,
+                    SpellType.TIME_STOP: 50, SpellType.POISON_CLOUD: 20, SpellType.VOID_ZONE: 25,
+                    SpellType.HEAL: 40, SpellType.WIND_BLAST: 15, SpellType.GRAVITY_WELL: 30,
+                    SpellType.ARCANE_EXPLOSION: 45, SpellType.METEOR_SHOWER: 60, SpellType.THUNDER_STORM: 50,
+                    SpellType.INFERNO: 55, SpellType.BLIZZARD: 50, SpellType.DEATH_RAY: 35,
+                }
+                base_cost = mana_costs.get(player.current_spell, 20)
+                actual_cost = int(base_cost * player.spell_mana_cost_mult)
+                
+                spell_name = player.current_spell.value.replace('_', ' ').title()
+                spell_text = f"{spell_name}: {actual_cost} mana"
+                # Color based on if player can afford it
+                if player.mana >= actual_cost:
+                    spell_color = (200, 100, 255)
+                else:
+                    spell_color = (150, 150, 150)
+                self.draw_text(screen, spell_text, (bar_x, cd_y), self.font_small, spell_color)
+            else:
+                self.draw_text(screen, "No spell selected", (bar_x, cd_y), 
+                             self.font_small, (150, 150, 150))
+        
+        elif player.player_class == PlayerClass.BOMBER:
+            # Mine charges display
+            mine_text = f"Mines: {player.mine_charges}/{player.max_mine_charges}"
+            if player.mine_charges == 0:
+                mine_color = (150, 150, 150)
+                if player.mine_timer > 0:
+                    mine_text += f" ({player.mine_timer:.1f}s)"
+            else:
+                mine_color = (255, 150, 50)
+            self.draw_text(screen, mine_text, (bar_x, cd_y), self.font_small, mine_color)
         
         # Current stats display (right side)
         stats_x = SCREEN_WIDTH - margin - 200
@@ -2834,6 +3488,106 @@ class UI:
                           self.font_small, (180, 180, 190), center=True)
             y += 30
     
+
+    
+    def draw_class_selection(self, screen, selected_index: int):
+        """Draw class selection screen"""
+        screen.fill(COLOR_BG)
+        
+        # Title
+        self.draw_text(screen, "CHOOSE YOUR CLASS",
+                      (SCREEN_WIDTH // 2, 80),
+                      self.font_title, COLOR_TEXT, center=True)
+        
+        # Class cards
+        classes = [
+            ("SCOUT", "Fast & Agile", "Dash Ability", (100, 200, 255), [
+                "Regular damage",
+                "Normal attack speed",
+                "Teleport dash",
+                "8+ unique upgrades"
+            ]),
+            ("MAGE", "Arcane Power", "20+ Unique Spells", (200, 100, 255), [
+                "Higher damage",
+                "Slower attacks",
+                "Mana system",
+                "Fireball, Meteor, etc."
+            ]),
+            ("BOMBER", "Explosive Expert", "Mine Placement", (255, 150, 50), [
+                "High damage",
+                "Slow attacks",
+                "Proximity mines",
+                "Cluster bombs"
+            ])
+        ]
+        
+        card_width = 350
+        card_height = 450
+        spacing = 40
+        start_x = (SCREEN_WIDTH - (card_width * 3 + spacing * 2)) // 2
+        
+        for i, (name, subtitle, ability, color, features) in enumerate(classes):
+            x = start_x + i * (card_width + spacing)
+            y = 180
+            
+            # Card background
+            if i == selected_index:
+                # Selected card - brighter
+                bg_color = tuple(min(255, c + 30) for c in color)
+                border_width = 6
+                border_color = (255, 255, 255)
+            else:
+                # Unselected - dimmer
+                bg_color = tuple(c // 2 for c in color)
+                border_width = 3
+                border_color = color
+            
+            # Draw card
+            card_rect = pygame.Rect(x, y, card_width, card_height)
+            pygame.draw.rect(screen, bg_color, card_rect)
+            pygame.draw.rect(screen, border_color, card_rect, border_width)
+            
+            # Class name
+            self.draw_text(screen, name,
+                          (x + card_width // 2, y + 40),
+                          self.font_large, (255, 255, 255), center=True)
+            
+            # Subtitle
+            self.draw_text(screen, subtitle,
+                          (x + card_width // 2, y + 85),
+                          self.font_small, (220, 220, 220), center=True)
+            
+            # Ability
+            self.draw_text(screen, ability,
+                          (x + card_width // 2, y + 115),
+                          self.font_medium, color, center=True)
+            
+            # Class icon (large circle)
+            icon_y = y + 200
+            pygame.draw.circle(screen, color,
+                             (x + card_width // 2, icon_y), 50)
+            pygame.draw.circle(screen, (255, 255, 255),
+                             (x + card_width // 2, icon_y), 50, 3)
+            
+            # Features list
+            feature_y = y + 280
+            for feature in features:
+                self.draw_text(screen, "• " + feature,
+                              (x + card_width // 2, feature_y),
+                              self.font_small, (200, 200, 200), center=True)
+                feature_y += 25
+            
+            if i == selected_index:
+                # Selection indicator
+                self.draw_text(screen, "▼ SELECTED ▼",
+                              (x + card_width // 2, y + card_height - 30),
+                              self.font_medium, (255, 255, 100), center=True)
+        
+        # Instructions
+        self.draw_text(screen, "← → or A/D to select  |  SPACE/ENTER to confirm",
+                      (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 40),
+                      self.font_medium, COLOR_TEXT, center=True)
+
     def draw_pause(self, screen):
         """Draw pause overlay"""
         # Semi-transparent overlay
@@ -3102,6 +3856,10 @@ class Game:
         self.crt_shader = CRTShader(SCREEN_WIDTH, SCREEN_HEIGHT)
         self.render_surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
         
+        # Class selection
+        self.selected_class = PlayerClass.SCOUT
+        self.selected_class_index = 0
+        
         self.state = GameState.MENU
         self.ui = UI()
         
@@ -3111,6 +3869,9 @@ class Game:
         self.enemies: List[Enemy] = []
         self.projectiles: List[Projectile] = []
         self.items: List[ItemDrop] = []
+        self.blackholes: List[BlackHole] = []
+        self.mines: List[dict] = []  # Bomber mines
+        self.spell_zones: List[dict] = []  # Mage spell zones (meteor, poison cloud, etc.)
         
         self.particles = ParticleSystem()
         self.camera = Camera()
@@ -3122,6 +3883,9 @@ class Game:
         self.available_upgrades: List[Upgrade] = []
         self.selected_upgrade_index = 0
         
+        # Room regeneration cooldown
+        self.room_regen_cooldown = 0
+        
         # Audio hooks (can be expanded with pygame.mixer)
         self.sound_enabled = False
     
@@ -3130,8 +3894,15 @@ class Game:
         self.floor_number = 1
         self.player = None  # Reset player so new_floor creates a fresh one
         UpgradeGenerator.reset()  # Reset upgrade tracking
-        self.new_floor()
-        self.state = GameState.PLAYING
+        
+        # Generate the dungeon but don't create player yet
+        seed = random.randint(0, 999999) if FLOOR_SEED_ENABLED else None
+        self.dungeon = Dungeon(80, 60, self.floor_number, seed)
+        
+        # Go to class selection - player will be created when class is chosen
+        self.state = GameState.CLASS_SELECTION
+        self.selected_class_index = 0
+        self.selected_class = PlayerClass.SCOUT
     
     def new_floor(self):
         """Generate a new floor"""
@@ -3147,8 +3918,8 @@ class Game:
         )
         
         if self.player is None:
-            # First floor - create new player
-            self.player = Player(spawn_pos)
+            # First floor - create new player with selected class
+            self.player = Player(spawn_pos, self.selected_class)
         else:
             # Subsequent floors - just move player to spawn
             self.player.pos = spawn_pos
@@ -3159,6 +3930,9 @@ class Game:
         self.enemies.clear()
         self.projectiles.clear()
         self.items.clear()
+        self.blackholes.clear()
+        self.mines.clear()
+        self.spell_zones.clear()
         self.particles = ParticleSystem()
         
         # Spawn enemies
@@ -3318,24 +4092,380 @@ class Game:
                     if event.key == pygame.K_SPACE:
                         self.new_game()
                 
+                elif self.state == GameState.CLASS_SELECTION:
+                    if event.key == pygame.K_LEFT or event.key == pygame.K_a:
+                        self.selected_class_index = (self.selected_class_index - 1) % 3
+                        classes = [PlayerClass.SCOUT, PlayerClass.MAGE, PlayerClass.BOMBER]
+                        self.selected_class = classes[self.selected_class_index]
+                    elif event.key == pygame.K_RIGHT or event.key == pygame.K_d:
+                        self.selected_class_index = (self.selected_class_index + 1) % 3
+                        classes = [PlayerClass.SCOUT, PlayerClass.MAGE, PlayerClass.BOMBER]
+                        self.selected_class = classes[self.selected_class_index]
+                    elif event.key == pygame.K_SPACE or event.key == pygame.K_RETURN:
+                        # Class selected - create player and start game
+                        start_room = self.dungeon.rooms[0]
+                        spawn_pos = Vec2(
+                            start_room.center_x * TILE_SIZE + TILE_SIZE // 2,
+                            start_room.center_y * TILE_SIZE + TILE_SIZE // 2
+                        )
+                        self.player = Player(spawn_pos, self.selected_class)
+                        
+                        # Initialize game entities
+                        self.enemies.clear()
+                        self.projectiles.clear()
+                        self.items.clear()
+                        self.blackholes.clear()
+                        self.mines.clear()
+                        self.spell_zones.clear()
+                        self.particles = ParticleSystem()
+                        
+                        # Spawn enemies and items
+                        self._spawn_enemies()
+                        self._spawn_items()
+                        
+                        # Reset camera
+                        self.camera.offset = Vec2(
+                            self.player.pos.x - SCREEN_WIDTH / 2,
+                            self.player.pos.y - SCREEN_HEIGHT / 2
+                        )
+                        
+                        self.state = GameState.PLAYING
+                
                 elif self.state == GameState.PLAYING:
                     if event.key == pygame.K_ESCAPE:
                         self.state = GameState.PAUSED
+                    elif event.key == pygame.K_p:
+                        # Regenerate room with 5 second cooldown
+                        if self.room_regen_cooldown == 0:
+                            self.new_floor()
+                            self.room_regen_cooldown = 5.0
                     elif event.key == pygame.K_SPACE:
-                        if self.player.dash():
-                            # Dash in movement direction or towards mouse
-                            keys = pygame.key.get_pressed()
-                            move_x = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - \
-                                   (keys[pygame.K_a] or keys[pygame.K_LEFT])
-                            move_y = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - \
-                                   (keys[pygame.K_w] or keys[pygame.K_UP])
-                            
-                            if move_x == 0 and move_y == 0:
-                                # Dash towards mouse
+                        # Use class-specific ability
+                        if self.player.player_class == PlayerClass.SCOUT:
+                            if self.player.use_ability():
+                                # Dash in movement direction or towards mouse
+                                keys = pygame.key.get_pressed()
+                                move_x = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - \
+                                       (keys[pygame.K_a] or keys[pygame.K_LEFT])
+                                move_y = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - \
+                                       (keys[pygame.K_w] or keys[pygame.K_UP])
+                                
+                                if move_x == 0 and move_y == 0:
+                                    # Dash towards mouse
+                                    mouse_pos = Vec2(*pygame.mouse.get_pos())
+                                    world_mouse = mouse_pos + self.camera.offset
+                                    direction = (world_mouse - self.player.pos).normalize()
+                                    self.player.velocity = direction * 300
+                        
+                        elif self.player.player_class == PlayerClass.MAGE:
+                            mana_cost = self.player.use_ability()
+                            if mana_cost > 0:  # Spell was cast successfully
+                                # Cast current spell
                                 mouse_pos = Vec2(*pygame.mouse.get_pos())
                                 world_mouse = mouse_pos + self.camera.offset
                                 direction = (world_mouse - self.player.pos).normalize()
-                                self.player.velocity = direction * 300
+                                base_damage = self.player.stats.damage * self.player.spell_damage_mult * 2.0
+                                
+                                # Debug: Print which spell is being cast and mana cost
+                                if self.player.current_spell:
+                                    print(f"Casting {self.player.current_spell.value} (Cost: {mana_cost:.1f} mana, Remaining: {self.player.mana:.1f})")
+                                
+                                # Different behavior per spell type
+                                if self.player.current_spell == SpellType.FIREBALL:
+                                    # Explosive fireball
+                                    proj = Projectile(self.player.pos.copy(), direction, 400, base_damage,
+                                                    (255, 100, 50), True, 10 * self.player.spell_size_mult, True)
+                                    proj.explosion_radius = 60 * self.player.spell_size_mult
+                                    proj.explosion_damage_mult = 1.2
+                                    self.projectiles.append(proj)
+                                    self.particles.emit(self.player.pos, (255, 100, 50), 20, 200)
+                                
+                                elif self.player.current_spell == SpellType.ICE_SHARD:
+                                    # Freezing shard (implement as slower projectile)
+                                    proj = Projectile(self.player.pos.copy(), direction, 500, base_damage * 0.8,
+                                                    (100, 200, 255), True, 8 * self.player.spell_size_mult, True)
+                                    self.projectiles.append(proj)
+                                    self.particles.emit(self.player.pos, (100, 200, 255), 15, 150)
+                                
+                                elif self.player.current_spell == SpellType.ARCANE_MISSILES:
+                                    # 5 homing missiles
+                                    for i in range(5):
+                                        angle_offset = (i - 2) * 0.2
+                                        proj_dir = Vec2(
+                                            math.cos(math.atan2(direction.y, direction.x) + angle_offset),
+                                            math.sin(math.atan2(direction.y, direction.x) + angle_offset)
+                                        )
+                                        proj = Projectile(self.player.pos.copy(), proj_dir, 450, base_damage * 0.5,
+                                                        (200, 100, 255), True, 6 * self.player.spell_size_mult, False)
+                                        proj.homing_strength = 0.8
+                                        self.projectiles.append(proj)
+                                    self.particles.emit(self.player.pos, (200, 100, 255), 30, 200)
+                                
+                                elif self.player.current_spell == SpellType.FLAME_WAVE:
+                                    # Wide spread of fire
+                                    for i in range(7):
+                                        angle_offset = (i - 3) * 0.3
+                                        proj_dir = Vec2(
+                                            math.cos(math.atan2(direction.y, direction.x) + angle_offset),
+                                            math.sin(math.atan2(direction.y, direction.x) + angle_offset)
+                                        )
+                                        proj = Projectile(self.player.pos.copy(), proj_dir, 350, base_damage * 0.6,
+                                                        (255, 150, 100), True, 8 * self.player.spell_size_mult, True)
+                                        self.projectiles.append(proj)
+                                    self.particles.emit(self.player.pos, (255, 150, 50), 40, 250)
+                                
+                                elif self.player.current_spell == SpellType.LIGHTNING_BOLT:
+                                    # Instant strike on 3 closest enemies
+                                    if self.enemies:
+                                        enemies_by_dist = sorted(self.enemies, key=lambda e: e.pos.distance_to(self.player.pos))
+                                        for enemy in enemies_by_dist[:3]:
+                                            damage = enemy.take_damage(base_damage * 1.5, self.particles, self.player.pos)
+                                            self.player.damage_dealt += damage
+                                            if not enemy.alive:
+                                                self._handle_enemy_death(enemy)
+                                            # Lightning visual
+                                            self.particles.emit(enemy.pos, (255, 255, 100), 30, 300)
+                                    self.particles.emit(self.player.pos, (255, 255, 150), 25, 200)
+                                
+                                elif self.player.current_spell == SpellType.CHAIN_LIGHTNING:
+                                    # Chain between 5 enemies
+                                    if self.enemies:
+                                        hit_enemies = []
+                                        current_pos = self.player.pos
+                                        for _ in range(5):
+                                            closest = None
+                                            min_dist = float('inf')
+                                            for enemy in self.enemies:
+                                                if enemy not in hit_enemies:
+                                                    dist = enemy.pos.distance_to(current_pos)
+                                                    if dist < min_dist and dist < 300:
+                                                        min_dist = dist
+                                                        closest = enemy
+                                            if closest:
+                                                hit_enemies.append(closest)
+                                                damage = closest.take_damage(base_damage * 0.8, self.particles, current_pos)
+                                                self.player.damage_dealt += damage
+                                                if not closest.alive:
+                                                    self._handle_enemy_death(closest)
+                                                self.particles.emit(closest.pos, (200, 200, 255), 20, 200)
+                                                current_pos = closest.pos
+                                            else:
+                                                break
+                                
+                                elif self.player.current_spell == SpellType.METEOR:
+                                    # Create delayed explosion at mouse position
+                                    zone_data = {
+                                        'pos': world_mouse,
+                                        'timer': 1.5,
+                                        'damage': base_damage * 3.0,
+                                        'radius': 100 * self.player.spell_size_mult,
+                                        'color': (255, 150, 50)
+                                    }
+                                    self.spell_zones.append(zone_data)
+                                    self.particles.emit(world_mouse, (255, 150, 50), 10, 100)
+                                
+                                elif self.player.current_spell == SpellType.FROST_NOVA:
+                                    # Freeze all enemies in radius
+                                    for enemy in self.enemies:
+                                        dist = enemy.pos.distance_to(self.player.pos)
+                                        if dist < 150 * self.player.spell_size_mult:
+                                            damage = enemy.take_damage(base_damage, self.particles, self.player.pos)
+                                            self.player.damage_dealt += damage
+                                            if not enemy.alive:
+                                                self._handle_enemy_death(enemy)
+                                            self.particles.emit(enemy.pos, (150, 220, 255), 25, 200)
+                                    self.particles.emit(self.player.pos, (100, 200, 255), 50, 300)
+                                
+                                elif self.player.current_spell == SpellType.DEATH_RAY:
+                                    # Continuous beam (multiple projectiles in line)
+                                    for i in range(10):
+                                        proj = Projectile(
+                                            self.player.pos + direction * (i * 30),
+                                            direction, 800, base_damage * 0.3,
+                                            (200, 50, 200), True, 12 * self.player.spell_size_mult, True
+                                        )
+                                        proj.lifetime = 0.3
+                                        self.projectiles.append(proj)
+                                    self.particles.emit(self.player.pos, (200, 50, 200), 40, 250)
+                                
+                                elif self.player.current_spell == SpellType.TELEPORT:
+                                    # Blink to mouse position
+                                    tile_x = int(world_mouse.x // TILE_SIZE)
+                                    tile_y = int(world_mouse.y // TILE_SIZE)
+                                    if not self.dungeon.is_wall(tile_x, tile_y):
+                                        self.particles.emit(self.player.pos, (150, 100, 255), 30, 200)
+                                        self.player.pos = world_mouse
+                                        self.particles.emit(self.player.pos, (150, 100, 255), 30, 200)
+                                
+                                elif self.player.current_spell == SpellType.TIME_STOP:
+                                    # Freeze enemies in large radius (stop their movement temporarily)
+                                    # Implement as instant damage + stun effect
+                                    for enemy in self.enemies:
+                                        dist = enemy.pos.distance_to(self.player.pos)
+                                        if dist < 200 * self.player.spell_size_mult:
+                                            damage = enemy.take_damage(base_damage * 0.5, self.particles, self.player.pos)
+                                            self.player.damage_dealt += damage
+                                            if not enemy.alive:
+                                                self._handle_enemy_death(enemy)
+                                            self.particles.emit(enemy.pos, (100, 100, 200), 20, 150)
+                                    self.particles.emit(self.player.pos, (100, 100, 200), 60, 350)
+                                
+                                elif self.player.current_spell == SpellType.POISON_CLOUD:
+                                    # Create toxic cloud at mouse position (delayed damage zone)
+                                    zone_data = {
+                                        'pos': world_mouse,
+                                        'timer': 3.0,  # Lasts 3 seconds
+                                        'damage': base_damage * 0.5,  # DoT per second
+                                        'radius': 80 * self.player.spell_size_mult,
+                                        'color': (100, 255, 100)
+                                    }
+                                    self.spell_zones.append(zone_data)
+                                    self.particles.emit(world_mouse, (100, 255, 100), 30, 200)
+                                
+                                elif self.player.current_spell == SpellType.VOID_ZONE:
+                                    # Dark energy zone at mouse position
+                                    zone_data = {
+                                        'pos': world_mouse,
+                                        'timer': 4.0,
+                                        'damage': base_damage * 0.8,
+                                        'radius': 90 * self.player.spell_size_mult,
+                                        'color': (100, 50, 150)
+                                    }
+                                    self.spell_zones.append(zone_data)
+                                    self.particles.emit(world_mouse, (100, 50, 150), 40, 250)
+                                
+                                elif self.player.current_spell == SpellType.HEAL:
+                                    # Heal player
+                                    heal_amount = self.player.stats.max_health * 0.3
+                                    self.player.stats.heal(heal_amount)
+                                    self.particles.emit(self.player.pos, (255, 220, 150), 50, 300)
+                                
+                                elif self.player.current_spell == SpellType.WIND_BLAST:
+                                    # Push enemies away from player
+                                    for enemy in self.enemies:
+                                        dist = enemy.pos.distance_to(self.player.pos)
+                                        if dist < 180 * self.player.spell_size_mult and dist > 0:
+                                            # Push away
+                                            push_dir = (enemy.pos - self.player.pos).normalize()
+                                            enemy.pos = enemy.pos + push_dir * 100
+                                            damage = enemy.take_damage(base_damage * 0.4, self.particles, self.player.pos)
+                                            self.player.damage_dealt += damage
+                                            if not enemy.alive:
+                                                self._handle_enemy_death(enemy)
+                                            self.particles.emit(enemy.pos, (200, 230, 255), 15, 150)
+                                    self.particles.emit(self.player.pos, (200, 230, 255), 40, 250)
+                                
+                                elif self.player.current_spell == SpellType.GRAVITY_WELL:
+                                    # Pull enemies toward a point
+                                    for enemy in self.enemies:
+                                        dist = enemy.pos.distance_to(world_mouse)
+                                        if dist < 250 * self.player.spell_size_mult and dist > 20:
+                                            # Pull toward mouse position
+                                            pull_dir = (world_mouse - enemy.pos).normalize()
+                                            enemy.pos = enemy.pos + pull_dir * 80
+                                            damage = enemy.take_damage(base_damage * 0.6, self.particles, world_mouse)
+                                            self.player.damage_dealt += damage
+                                            if not enemy.alive:
+                                                self._handle_enemy_death(enemy)
+                                            self.particles.emit(enemy.pos, (150, 100, 200), 12, 120)
+                                    self.particles.emit(world_mouse, (150, 100, 200), 50, 300)
+                                
+                                elif self.player.current_spell == SpellType.ARCANE_EXPLOSION:
+                                    # Massive explosion at mouse position
+                                    for enemy in self.enemies:
+                                        dist = enemy.pos.distance_to(world_mouse)
+                                        if dist < 120 * self.player.spell_size_mult:
+                                            damage = enemy.take_damage(base_damage * 2.0, self.particles, world_mouse)
+                                            self.player.damage_dealt += damage
+                                            if not enemy.alive:
+                                                self._handle_enemy_death(enemy)
+                                            self.particles.emit(enemy.pos, (220, 150, 255), 30, 250)
+                                    self.particles.emit(world_mouse, (220, 150, 255), 70, 400)
+                                    self.camera.shake(8, 0.3)
+                                
+                                elif self.player.current_spell == SpellType.METEOR_SHOWER:
+                                    # Multiple meteors at random positions around mouse
+                                    for i in range(5):
+                                        offset = Vec2(random.uniform(-100, 100), random.uniform(-100, 100))
+                                        meteor_pos = world_mouse + offset
+                                        zone_data = {
+                                            'pos': meteor_pos,
+                                            'timer': 1.0 + i * 0.2,  # Staggered timing
+                                            'damage': base_damage * 1.5,
+                                            'radius': 70 * self.player.spell_size_mult,
+                                            'color': (255, 180, 100)
+                                        }
+                                        self.spell_zones.append(zone_data)
+                                        self.particles.emit(meteor_pos, (255, 180, 100), 8, 80)
+                                
+                                elif self.player.current_spell == SpellType.THUNDER_STORM:
+                                    # Continuous lightning strikes in area
+                                    for i in range(8):
+                                        if self.enemies:
+                                            target = random.choice(self.enemies)
+                                            damage = target.take_damage(base_damage * 0.7, self.particles, self.player.pos)
+                                            self.player.damage_dealt += damage
+                                            if not target.alive:
+                                                self._handle_enemy_death(target)
+                                            self.particles.emit(target.pos, (230, 230, 150), 25, 200)
+                                    self.particles.emit(self.player.pos, (230, 230, 150), 50, 300)
+                                
+                                elif self.player.current_spell == SpellType.INFERNO:
+                                    # Massive fire zone
+                                    zone_data = {
+                                        'pos': world_mouse,
+                                        'timer': 5.0,  # Long duration
+                                        'damage': base_damage * 1.2,
+                                        'radius': 120 * self.player.spell_size_mult,
+                                        'color': (255, 100, 50)
+                                    }
+                                    self.spell_zones.append(zone_data)
+                                    self.particles.emit(world_mouse, (255, 100, 50), 60, 350)
+                                
+                                elif self.player.current_spell == SpellType.BLIZZARD:
+                                    # Freezing storm
+                                    zone_data = {
+                                        'pos': world_mouse,
+                                        'timer': 4.0,
+                                        'damage': base_damage * 0.9,
+                                        'radius': 110 * self.player.spell_size_mult,
+                                        'color': (180, 220, 255)
+                                    }
+                                    self.spell_zones.append(zone_data)
+                                    self.particles.emit(world_mouse, (180, 220, 255), 55, 330)
+                                
+                                else:
+                                    # Default spell (should never happen now)
+                                    proj = Projectile(self.player.pos.copy(), direction, 400, base_damage,
+                                                    (200, 100, 255), True, 10 * self.player.spell_size_mult, True)
+                                    proj.explosion_radius = 50 * self.player.spell_size_mult
+                                    self.projectiles.append(proj)
+                                    self.particles.emit(self.player.pos, (200, 100, 255), 20, 200)
+                        
+                        elif self.player.player_class == PlayerClass.BOMBER:
+                            if self.player.use_ability():
+                                # Place mine at player position
+                                for i in range(self.player.mine_cluster_count):
+                                    if self.player.mine_cluster_count == 1:
+                                        mine_pos = self.player.pos.copy()
+                                    else:
+                                        # Cluster pattern
+                                        angle = (2 * math.pi * i) / self.player.mine_cluster_count
+                                        offset = Vec2(math.cos(angle) * 30, math.sin(angle) * 30)
+                                        mine_pos = self.player.pos + offset
+                                    
+                                    # Create mine as a delayed explosion
+                                    mine_data = {
+                                        'pos': mine_pos,
+                                        'timer': self.player.mine_trigger_time,
+                                        'damage': self.player.mine_damage,
+                                        'radius': self.player.mine_radius
+                                    }
+                                    # Store in a mines list (we'll need to add this)
+                                    if not hasattr(self, 'mines'):
+                                        self.mines = []
+                                    self.mines.append(mine_data)
+                                    self.particles.emit(mine_pos, (255, 150, 50), 10, 100)
                 
                 elif self.state == GameState.PAUSED:
                     if event.key == pygame.K_ESCAPE:
@@ -3408,6 +4538,14 @@ class Game:
         """Update game state"""
         if self.state != GameState.PLAYING:
             return
+        
+        # If player doesn't exist yet (just entered PLAYING from class selection), do nothing
+        # The player will be created on next frame when new_floor is called
+        if self.player is None:
+            return
+        
+        # Update room regeneration cooldown
+        self.room_regen_cooldown = max(0, self.room_regen_cooldown - dt)
         
         # Player movement
         keys = pygame.key.get_pressed()
@@ -3542,8 +4680,8 @@ class Game:
                                 self.player.stats.heal(self.player.heal_on_kill)
                                 self.particles.emit(self.player.pos, (100, 255, 100), 15, 120)
                             
-                            # Drop item chance
-                            if random.random() < 0.3:
+                            # Drop item chance (nerfed from 30% to 10%)
+                            if random.random() < 0.1:
                                 item = ItemGenerator.generate_item(self.floor_number)
                                 self.items.append(ItemDrop(enemy.pos.copy(), item))
                         
@@ -3568,6 +4706,15 @@ class Game:
                     # Explosion particles
                     self.particles.emit(explosion_pos, (255, 150, 50), 40, 250)
                     self.camera.shake(4, 0.15)
+                
+                # Black hole creation on hit
+                if hit_this_frame and projectile.creates_blackhole:
+                    blackhole_pos = hit_enemy.pos if hit_enemy else projectile.pos
+                    blackhole = BlackHole(blackhole_pos.copy(), projectile.blackhole_radius, duration=4.0)
+                    self.blackholes.append(blackhole)
+                    # Purple particle burst
+                    self.particles.emit(blackhole_pos, (100, 50, 150), 50, 300)
+                    self.camera.shake(5, 0.2)
                 
                 # Chain lightning on hit
                 if hit_this_frame and hit_enemy and projectile.chain_count > 0:
@@ -3615,6 +4762,69 @@ class Game:
                 self.items.remove(item)
                 self.particles.emit(item.pos, item.color, 20, 200)
         
+        # Update spell zones (Mage zones like meteor, poison cloud, etc.)
+        for zone in self.spell_zones[:]:
+            zone['timer'] -= dt
+            if zone['timer'] <= 0:
+                # Zone expires/explodes
+                self.spell_zones.remove(zone)
+                
+                # Damage all enemies in radius
+                for enemy in self.enemies[:]:
+                    dist = enemy.pos.distance_to(zone['pos'])
+                    if dist < zone['radius']:
+                        damage = enemy.take_damage(zone['damage'], self.particles, zone['pos'])
+                        self.player.damage_dealt += damage
+                        
+                        if not enemy.alive:
+                            self._handle_enemy_death(enemy)
+                
+                # Visual effects
+                self.particles.emit(zone['pos'], zone.get('color', (200, 100, 255)), 40, 300)
+                self.camera.shake(5, 0.15)
+        
+        # Update mines (Bomber)
+        for mine in self.mines[:]:
+            mine['timer'] -= dt
+            if mine['timer'] <= 0:
+                # Mine explodes!
+                self.mines.remove(mine)
+                
+                # Damage all enemies in radius
+                for enemy in self.enemies[:]:
+                    dist = enemy.pos.distance_to(mine['pos'])
+                    if dist < mine['radius']:
+                        damage = enemy.take_damage(mine['damage'], self.particles, mine['pos'])
+                        self.player.damage_dealt += damage
+                        
+                        if not enemy.alive:
+                            self._handle_enemy_death(enemy)
+                
+                # Visual effects
+                self.particles.emit(mine['pos'], (255, 150, 50), 40, 300)
+                self.camera.shake(6, 0.2)
+        
+        # Update black holes and apply gravitational pull
+        for blackhole in self.blackholes[:]:
+            blackhole.update(dt)
+            
+            if not blackhole.alive:
+                self.blackholes.remove(blackhole)
+                continue
+            
+            # Pull all enemies towards black hole
+            for enemy in self.enemies:
+                blackhole.pull_enemy(enemy, dt)
+                
+                # Damage enemies very close to center
+                if enemy.pos.distance_to(blackhole.pos) < blackhole.size:
+                    damage = enemy.take_damage(blackhole.damage_per_second * dt, 
+                                              self.particles, blackhole.pos)
+                    self.player.damage_dealt += damage
+                    
+                    if not enemy.alive:
+                        self._handle_enemy_death(enemy)
+        
         # Update particles
         self.particles.update(dt)
         
@@ -3640,6 +4850,9 @@ class Game:
         if self.state == GameState.MENU:
             self.ui.draw_menu(self.render_surface)
         
+        elif self.state == GameState.CLASS_SELECTION:
+            self.ui.draw_class_selection(self.render_surface, self.selected_class_index)
+        
         elif self.state in [GameState.PLAYING, GameState.PAUSED]:
             # Draw dungeon
             self.dungeon.draw(self.render_surface, self.camera.offset)
@@ -3661,6 +4874,49 @@ class Game:
             # Draw projectiles
             for projectile in self.projectiles:
                 projectile.draw(self.render_surface, self.camera.offset)
+            
+            # Draw spell zones (Mage zones)
+            for zone in self.spell_zones:
+                screen_pos = zone['pos'] - self.camera.offset
+                # Pulsing zone indicator
+                pulse = abs(math.sin(zone['timer'] * 3)) * 0.3 + 0.7
+                size = int(10 * pulse)
+                color = zone.get('color', (200, 100, 255))
+                pygame.draw.circle(self.render_surface, color, 
+                                 (int(screen_pos.x), int(screen_pos.y)), size)
+                # Draw zone radius
+                alpha = int(pulse * 60)
+                radius_surface = pygame.Surface((int(zone['radius'] * 2), int(zone['radius'] * 2)), pygame.SRCALPHA)
+                pygame.draw.circle(radius_surface, (*color, alpha),
+                                 (int(zone['radius']), int(zone['radius'])), int(zone['radius']), 3)
+                self.render_surface.blit(radius_surface,
+                                       (int(screen_pos.x - zone['radius']), int(screen_pos.y - zone['radius'])))
+            
+            # Draw mines (Bomber)
+            for mine in self.mines:
+                screen_pos = mine['pos'] - self.camera.offset
+                # Pulsing mine indicator
+                pulse = abs(math.sin(mine['timer'] * 5)) * 0.3 + 0.7
+                size = int(8 * pulse)
+                # Color shifts from orange to red as it gets closer to exploding
+                urgency = 1.0 - (mine['timer'] / self.player.mine_trigger_time) if self.player else 0.5
+                r = int(200 + urgency * 55)
+                g = int(100 - urgency * 50)
+                color = (r, g, 50)
+                pygame.draw.circle(self.render_surface, color, 
+                                 (int(screen_pos.x), int(screen_pos.y)), size)
+                # Draw danger radius when close to exploding
+                if mine['timer'] < 1.0:
+                    alpha = int(pulse * 80)
+                    radius_surface = pygame.Surface((int(mine['radius'] * 2), int(mine['radius'] * 2)), pygame.SRCALPHA)
+                    pygame.draw.circle(radius_surface, (*color, alpha),
+                                     (int(mine['radius']), int(mine['radius'])), int(mine['radius']), 2)
+                    self.render_surface.blit(radius_surface,
+                                           (int(screen_pos.x - mine['radius']), int(screen_pos.y - mine['radius'])))
+            
+            # Draw black holes
+            for blackhole in self.blackholes:
+                blackhole.draw(self.render_surface, self.camera.offset)
             
             # Draw player
             self.player.draw(self.render_surface, self.camera.offset)
